@@ -1,0 +1,147 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_new_events.html : ① 新規・常勤転換モード UIイベントバインディング
+ * 設計鉄則                : 1ファイル150行以内 / 動的エリア・グループ描画と連携
+ * ============================================================================
+ */
+var ModeNewEvents = (function () {
+  function bind(uiState, h) {
+    document.getElementById('btnBackToEntryGate').addEventListener('click', h.backToGate);
+    document.getElementById('btnClearConditionsOnly').addEventListener('click', h.clearConditionsOnly);
+    document.getElementById('btnClearAllInputs').addEventListener('click', h.clearAllInputs);
+
+    var cqInput = document.getElementById('newClinicQuickQuery');
+    var cqClear = document.getElementById('btnClearClinicQuery');
+    cqInput.addEventListener('input', function() {
+      uiState.clinicQuery = cqInput.value.trim();
+      cqClear.style.display = uiState.clinicQuery ? 'inline-flex' : 'none';
+      h.refreshShiftBoard();
+    });
+    cqClear.addEventListener('click', function() {
+      cqInput.value = ''; uiState.clinicQuery = ''; cqClear.style.display = 'none';
+      h.refreshShiftBoard();
+    });
+
+    document.getElementById('btnUnlockAge').addEventListener('click', function(e) {
+      uiState.ageUnlocked = !uiState.ageUnlocked;
+      var bb = ModeNewView.getBirthBounds(uiState.ageUnlocked);
+      var bIn = document.getElementById('newBirthDate');
+      bIn.min = bb.minDate; bIn.max = bb.maxDate;
+      e.target.classList.toggle('is-unlocked', uiState.ageUnlocked);
+      e.target.textContent = uiState.ageUnlocked ? '解除中' : '制限解除';
+      document.getElementById('lblBirthRange').textContent = uiState.ageUnlocked ? '生年月日 (例外)' : '生年月日 (30–64)';
+      h.recalc();
+    });
+
+    document.getElementById('btnUnlockMinHours').addEventListener('click', function(e) {
+      uiState.minHoursUnlocked = !uiState.minHoursUnlocked;
+      e.target.classList.toggle('is-unlocked', uiState.minHoursUnlocked);
+      e.target.textContent = uiState.minHoursUnlocked ? '下限20h適用中' : '24h下限解除 (20h〜)';
+      h.recalc();
+    });
+
+    document.querySelectorAll('#view-new .req-choice-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var val = btn.dataset.val === 'yes';
+        if (btn.dataset.reqType === 'hol') uiState.calcOpt.holState = val;
+        else uiState.calcOpt.nenState = val;
+        ModeNewView.paintRequiredHolidayNenmatsu(uiState.calcOpt.holState, uiState.calcOpt.nenState);
+        h.recalc();
+      });
+    });
+
+    document.getElementById('btnToggleMidChange').addEventListener('click', function() {
+      uiState.hasMidChange = !uiState.hasMidChange;
+      if (!uiState.hasMidChange) { uiState.activePeriodIdx = 1; uiState.calcTargetIdx = 1; }
+      else if (!uiState.slots2.length && uiState.slots1.length) uiState.slots2 = JSON.parse(JSON.stringify(uiState.slots1));
+      h.refreshShiftBoard(); h.recalc();
+    });
+
+    document.getElementById('newMidChangeDate').addEventListener('change', function(e) {
+      uiState.midChangeDate = e.target.value; h.refreshShiftBoard(); h.recalc();
+    });
+
+    document.getElementById('btnCopyP1ToP2').addEventListener('click', function() {
+      uiState.slots2 = JSON.parse(JSON.stringify(uiState.slots1));
+      uiState.activePeriodIdx = 2; uiState.calcTargetIdx = 2;
+      h.syncCalcTargetBtns(); h.refreshShiftBoard(); h.recalc();
+      AppStore.showToast('前半シフトを後半へコピーしました');
+    });
+
+    ['tabPeriod1', 'tabPeriod2'].forEach(function(id) {
+      document.getElementById(id).addEventListener('click', function(e) {
+        uiState.activePeriodIdx = Number(e.currentTarget.dataset.pidx);
+        uiState.calcTargetIdx = uiState.activePeriodIdx;
+        h.syncCalcTargetBtns(); h.refreshShiftBoard(); h.recalc();
+      });
+    });
+
+    document.querySelectorAll('#newCalcTargetBar [data-ctarget]').forEach(function(btn) {
+      btn.addEventListener('click', function() { uiState.calcTargetIdx = Number(btn.dataset.ctarget); h.syncCalcTargetBtns(); h.recalc(); });
+    });
+
+    document.querySelectorAll('#newBuildModeSeg .seg-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        uiState.shiftBuildMode = btn.dataset.bmode;
+        document.querySelectorAll('#newBuildModeSeg .seg-btn').forEach(function(b) { b.classList.toggle('is-active', b.dataset.bmode === uiState.shiftBuildMode); });
+        h.syncToolbarVisibility(); h.refreshShiftBoard();
+      });
+    });
+
+    document.getElementById('newIgnorePt').addEventListener('change', function(e) {
+      uiState.ignoreParttime = !!e.target.checked; ModeNewView.syncTogglePills(); h.refreshShiftBoard();
+    });
+
+    document.getElementById('newShiftPreview').addEventListener('input', function() {
+      uiState.manualMemoEdited = true;
+      document.getElementById('btnResetShiftMemo').style.display = 'inline-block';
+      ModeNewCalc.autoResizeMemo();
+    });
+    document.getElementById('btnResetShiftMemo').addEventListener('click', function() {
+      uiState.manualMemoEdited = false; document.getElementById('btnResetShiftMemo').style.display = 'none'; h.recalc();
+    });
+
+    var qEl = document.getElementById('newMasterQuery');
+    if (qEl) qEl.addEventListener('input', function() {
+      clearTimeout(uiState.searchTimer);
+      uiState.searchTimer = setTimeout(function() { ModeNewCalc.runMasterSearch(h.applySelectedCandidate); }, 180);
+    });
+    ['fltPedOnly', 'fltPedVac', 'fltInternal'].forEach(function(id) {
+      var el = document.getElementById(id);
+      if (el) el.addEventListener('change', function() { ModeNewView.syncTogglePills(); if (qEl && qEl.value.trim()) ModeNewCalc.runMasterSearch(h.applySelectedCandidate); });
+    });
+    document.getElementById('btnClearSelectedDoc').addEventListener('click', function() {
+      document.getElementById('newSelectedDocBar').style.display = 'none';
+      document.getElementById('newSearchWrap').style.display = 'block';
+      document.getElementById('newCandidateBox').innerHTML = '';
+      if (qEl) { qEl.value = ''; qEl.focus(); }
+    });
+
+    ['newLastName', 'newFirstName', 'newKanaLast', 'newKanaFirst', 'newBirthDate', 'newGradYear', 'newSpecialty', 'newMedNo', 'newHireDate', 'newEndDate', 'newMainClinic', 'newWageOverride'].forEach(function(id) {
+      var fn = function() {
+        if (id === 'newEndDate') uiState.endDateManuallyEdited = true;
+        if (id === 'newHireDate' && !uiState.endDateManuallyEdited) document.getElementById('newEndDate').value = NenshuCalc.calcFiscalEndYmd(document.getElementById('newHireDate').value);
+        ModeNewView.readForm(uiState.profile, uiState.calcOpt);
+        if (id === 'newSpecialty' || id === 'newHireDate') h.refreshShiftBoard();
+        h.recalc();
+      };
+      document.getElementById(id).addEventListener('input', fn);
+      document.getElementById(id).addEventListener('change', fn);
+    });
+
+    document.getElementById('newIsMgr').addEventListener('change', function() {
+      if (document.getElementById('newIsMgr').checked) uiState.calcOpt.shinryoManual = false;
+      ModeNewView.readForm(uiState.profile, uiState.calcOpt); h.recalc();
+    });
+    document.getElementById('newShinryo').addEventListener('change', function(e) {
+      uiState.calcOpt.shinryoManual = e.target.checked; ModeNewView.syncTogglePills(); h.recalc();
+    });
+
+    document.getElementById('btnSaveNewContract').addEventListener('click', function() { ModeNewCalc.saveContract(uiState, false); });
+    document.getElementById('btnSaveAndPdfNew').addEventListener('click', function() { ModeNewCalc.saveContract(uiState, true); });
+  }
+
+  return { bind: bind };
+})();
+</script>

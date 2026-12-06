@@ -1,0 +1,261 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_new_calc.html : ① 新規・常勤転換モード 検索(簡潔表記)・計算・保存
+ * 設計鉄則              : 1ファイル200行以内 / 冗長な診療科表記を整形
+ * ============================================================================
+ */
+var ModeNewCalc = (function () {
+  function sumWeekHrs(slots) {
+    var tot = 0;
+    (slots || []).forEach(function(s) { tot += NenshuCalc.calcSlotHours(s); });
+    return Math.round(tot * 100) / 100;
+  }
+
+  function autoResizeMemo() {
+    var ta = document.getElementById('newShiftPreview');
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = Math.max(220, ta.scrollHeight + 8) + 'px';
+  }
+
+  /** 「小児科、小児科ワクチン専任(対象：小児～成人)」等を「小児科」へ簡潔化 */
+  function formatShortDept_(raw) {
+    var s = String(raw || '');
+    var tags = [];
+    if (s.indexOf('小児') !== -1) tags.push('小児科');
+    if (s.indexOf('内科') !== -1) tags.push('内科');
+    return tags.length ? tags.join('・') : '';
+  }
+
+  function validateAgeAndGrad(uiState) {
+    var warnings = [];
+    var bVal = uiState.profile.birthDate;
+    var gVal = Number(uiState.profile.gradYear) || 0;
+    var curY = new Date().getFullYear();
+    if (bVal) {
+      var by = Number(String(bVal).slice(0, 4));
+      if (!uiState.ageUnlocked) {
+        if (by > curY - 30) warnings.push('30歳未満の生年月日です（特例時は「制限解除」を押してください）');
+        if (by < curY - 64) warnings.push('65歳以上の生年月日です（特例時は「制限解除」を押してください）');
+      }
+      if (gVal > 0 && (gVal - by) < 24) warnings.push('免許取得年が生年月日に対して早すぎます（最速24歳取得）');
+    }
+    return warnings;
+  }
+
+  function buildCalcBundle(uiState) {
+    var fy = AppStore.state.fiscalYear;
+    var baseInfo = NenshuCalc.calcBaseWage({
+      fiscalYear: fy, gradYear: uiState.profile.gradYear, hireYearMonth: uiState.profile.hireDate,
+      evalRank: 'C', prevBaseWage: 0, baseWageOverride: uiState.calcOpt.baseWageOverride
+    });
+    var shinEval = NenshuCalc.checkShinryo({
+      fiscalYear: fy, startDate: uiState.profile.hireDate,
+      birthDate: uiState.profile.birthDate, kanriAppointDate: uiState.profile.kanriAppointDate, isManager: uiState.calcOpt.isManager
+    });
+
+    var shinBox = document.getElementById('newShinryo');
+    var shinActive = false;
+    if (!shinEval.eligible) {
+      if (shinBox) { shinBox.checked = false; shinBox.disabled = true; }
+    } else {
+      if (shinBox) shinBox.disabled = false;
+      shinActive = uiState.calcOpt.shinryoManual !== null ? !!uiState.calcOpt.shinryoManual : true;
+      if (shinBox) shinBox.checked = shinActive;
+    }
+    ModeNewView.syncTogglePills();
+
+    var targetSlots = (uiState.hasMidChange && uiState.calcTargetIdx === 2) ? uiState.slots2 : uiState.slots1;
+    var result = NenshuCalc.calculateAll({
+      baseWage: baseInfo.baseWage || 0, shiftSlots: targetSlots, isManager: uiState.calcOpt.isManager,
+      workHoliday: !!uiState.calcOpt.holState, workNenmatsu: !!uiState.calcOpt.nenState, shinryoTarget: shinActive
+    });
+
+    var formatted = NenshuCalc.formatContractSchedule({
+      startDate: uiState.profile.hireDate, endDate: uiState.profile.endDate,
+      hasMidChange: uiState.hasMidChange, midChangeDate: uiState.midChangeDate,
+      slots1: uiState.slots1, slots2: uiState.slots2,
+      specialty: uiState.profile.specialty, holState: uiState.calcOpt.holState, nenState: uiState.calcOpt.nenState
+    });
+    return { baseInfo: baseInfo, shinEval: shinEval, shinActive: shinActive, result: result, formatted: formatted };
+  }
+
+  function paintAll(uiState, activeSlots) {
+    if (!uiState.entryType) return;
+    var b = buildCalcBundle(uiState), bi = b.baseInfo, r = b.result;
+
+    var activeHrs = sumWeekHrs(activeSlots);
+    var minReq = uiState.minHoursUnlocked ? 20 : 24;
+    var pct = Math.min(100, (activeHrs / 40) * 100);
+    var fill = document.getElementById('newGaugeFill');
+    var stBadge = document.getElementById('newHrsStatusBadge');
+    fill.style.width = pct + '%';
+
+    document.getElementById('newGaugeTitle').textContent = uiState.hasMidChange
+      ? (uiState.activePeriodIdx === 1 ? '① 前半 週労働時間' : '② 後半 週労働時間') : '週労働時間';
+    document.getElementById('newGaugeLabel').textContent = activeHrs + ' 時間';
+
+    if (activeHrs === 0) {
+      fill.style.background = '#CBD5E1';
+      stBadge.textContent = '最低 ' + minReq + 'h〜40h';
+      stBadge.style.cssText = 'background:#F1F5F9;color:#64748B;';
+    } else if (activeHrs < minReq) {
+      fill.style.background = '#DC2626';
+      stBadge.textContent = '基準未満（あと ' + (Math.round((minReq - activeHrs) * 10) / 10) + 'h / 最低' + minReq + 'h）';
+      stBadge.style.cssText = 'background:#FEE2E2;color:#B91C1C;';
+    } else if (activeHrs > 40) {
+      fill.style.background = '#DC2626';
+      stBadge.textContent = '上限超過（40h超）';
+      stBadge.style.cssText = 'background:#FEE2E2;color:#B91C1C;';
+    } else if (uiState.minHoursUnlocked && activeHrs < 24) {
+      fill.style.background = '#2563EB';
+      stBadge.textContent = '下限緩和適用（20〜24h）';
+      stBadge.style.cssText = 'background:#DBEAFE;color:#1D4ED8;';
+    } else {
+      fill.style.background = '#059669';
+      stBadge.textContent = '適正（24〜40h）';
+      stBadge.style.cssText = 'background:#DCFCE7;color:#166534;';
+    }
+
+    if (!uiState.manualMemoEdited) {
+      document.getElementById('newShiftPreview').value = b.formatted ? b.formatted.plain : '';
+    }
+    autoResizeMemo();
+
+    document.getElementById('newAutoChips').innerHTML =
+      '<span class="chip">卒後 <b>' + (bi.yearsAfterGrad ? bi.yearsAfterGrad + '年目' : '—') + '</b></span>' +
+      '<span class="chip">区分 <b>' + (uiState.entryType === 'convert' ? '常勤転換' : '新規採用') + '</b></span>';
+
+    var warns = validateAgeAndGrad(uiState);
+    if (b.shinEval.midChangeYm) warns.push(b.shinEval.midChangeYm + '：' + b.shinEval.midChangeReason);
+    var alertEl = document.getElementById('newShinryoAlert');
+    alertEl.style.display = warns.length ? 'block' : 'none';
+    alertEl.textContent = warns.join(' ／ ');
+
+    document.getElementById('newHeroKicker').textContent = uiState.hasMidChange
+      ? (uiState.calcTargetIdx === 1 ? '① 前半期間 確定提示年収（年額換算）' : '② 後半期間 確定提示年収（年額換算）')
+      : '確定提示年収（年額）';
+
+    var ok = !!(bi.baseWage && r.weekHours > 0);
+    document.getElementById('newKvWeekHrs').textContent = r.weekHours > 0 ? (r.weekHours + ' 時間 / 週') : '—';
+    document.getElementById('newHeroAnnual').textContent = ok ? AppStore.fmtYen(r.annualTeiji) : '—';
+    document.getElementById('newHeroMonthly').textContent = ok ? AppStore.fmtYen(r.monthlyTotal) : '—';
+    document.getElementById('newKvBaseWage').textContent = bi.baseWage ? AppStore.fmtYen(bi.baseWage) : '—';
+    document.getElementById('newKvKihon').textContent = ok ? AppStore.fmtYen(r.monthlyKihon) : '—';
+    document.getElementById('newKvYaku').textContent = ok ? AppStore.fmtYen(r.monthlyYaku) : '—';
+    document.getElementById('newKvKasan').textContent = ok ? AppStore.fmtYen(r.monthlyKasan) : '—';
+    document.getElementById('newKvUchi').textContent = ok ? AppStore.fmtYen(r.monthlyUchi) : '—';
+    document.getElementById('newKvAvgWage').textContent = ok ? AppStore.fmtYen(r.avgHourly) : '—';
+    document.getElementById('newKvRiron').textContent = ok ? AppStore.fmtYen(r.annualRiron) : '—';
+    document.getElementById('newKvYearHrs').textContent = r.weekHours > 0 ? (r.yearHours + ' h') : '—';
+
+    var fc = r.fourCases;
+    document.getElementById('newFourCasesWrap').innerHTML = '<table class="kv-table">' +
+      '<tr><th>祝無・末始無</th><td class="num">' + (ok ? AppStore.fmtYen(fc.noHol_noNen.annualTeiji) : '—') + '</td></tr>' +
+      '<tr><th>祝有・末始無</th><td class="num">' + (ok ? AppStore.fmtYen(fc.hol_noNen.annualTeiji) : '—') + '</td></tr>' +
+      '<tr><th>祝無・末始有</th><td class="num">' + (ok ? AppStore.fmtYen(fc.noHol_nen.annualTeiji) : '—') + '</td></tr>' +
+      '<tr><th>祝有・末始有</th><td class="num">' + (ok ? AppStore.fmtYen(fc.hol_nen.annualTeiji) : '—') + '</td></tr></table>';
+  }
+
+  function runMasterSearch(onPickCandidate) {
+    var box = document.getElementById('newCandidateBox');
+    var q = document.getElementById('newMasterQuery').value.trim();
+    if (!q) { box.innerHTML = ''; return; }
+    box.innerHTML = '<div style="font-size:11.5px;color:var(--ink-500);margin-top:6px;">検索中...</div>';
+
+    AppStore.runGas('searchDoctorsFromMaster', {
+      query: q,
+      includePedVaccine: document.getElementById('fltPedVac').checked,
+      includeInternal: document.getElementById('fltInternal').checked,
+      limit: 12
+    }).then(function(list) {
+      var cands = list || [];
+      if (!cands.length) { box.innerHTML = '<div style="font-size:11.5px;color:var(--ink-400);margin-top:6px;">該当なし</div>'; return; }
+      box.innerHTML = '<div class="cand-dropdown">' + cands.map(function(d, idx) {
+        var shortDept = formatShortDept_(d.deptRaw);
+        return '<button type="button" class="cand-row" data-cand-idx="' + idx + '">' +
+          '<span><b>' + AppStore.escHtml(d.name) + '</b> <span style="color:var(--ink-500);font-size:11px;">' + AppStore.escHtml(d.kana || '') + '</span></span>' +
+          '<span style="font-size:11px;color:var(--ink-500);">' + AppStore.escHtml(shortDept) + '</span></button>';
+      }).join('') + '</div>';
+      box.querySelectorAll('[data-cand-idx]').forEach(function(btn) {
+        btn.addEventListener('click', function() { onPickCandidate(cands[Number(btn.dataset.candIdx)]); });
+      });
+    }).catch(function(e) {
+      box.innerHTML = '<div style="font-size:11.5px;color:#DC2626;margin-top:6px;">検索エラー: ' + AppStore.escHtml(e.message || e) + '</div>';
+    });
+  }
+
+  function saveContract(uiState, withPdf) {
+    ModeNewView.readForm(uiState.profile, uiState.calcOpt);
+    if (!uiState.profile.lastName && !uiState.profile.firstName) { AppStore.showToast('姓・名を入力してください'); return; }
+    if (uiState.calcOpt.holState === null || uiState.calcOpt.nenState === null) {
+      AppStore.showToast('必須項目：「祝日勤務」「年末年始勤務」を選択してください');
+      document.getElementById('newReqCondBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    var ageWarns = validateAgeAndGrad(uiState);
+    if (!uiState.ageUnlocked && ageWarns.some(function(w) { return w.indexOf('生年月日') !== -1; })) {
+      AppStore.showToast(ageWarns[0]); return;
+    }
+    var minReq = uiState.minHoursUnlocked ? 20 : 24;
+    if (sumWeekHrs(uiState.slots1) < minReq || (uiState.hasMidChange && sumWeekHrs(uiState.slots2) < minReq)) {
+      AppStore.showToast('週労働時間が最低基準（' + minReq + '時間以上）を満たしていません'); return;
+    }
+
+    var b = buildCalcBundle(uiState);
+    if (!b.baseInfo.baseWage) { AppStore.showToast('免許取得年（または時給手入力）を設定してください'); return; }
+
+    var btnSave = document.getElementById('btnSaveNewContract');
+    var btnPdf = document.getElementById('btnSaveAndPdfNew');
+    btnSave.disabled = true; btnPdf.disabled = true;
+    if (withPdf) btnPdf.textContent = '⏳ PDF生成中...';
+    else btnSave.textContent = '⏳ 保存中...';
+
+    var allSlots = uiState.slots1.concat(uiState.hasMidChange ? uiState.slots2 : []);
+    var firstClinic = (allSlots.find(function(s) { return !!s.clinic; }) || {}).clinic || '未定';
+    var mainC = uiState.profile.mainClinic || firstClinic;
+    var memoVal = document.getElementById('newShiftPreview').value.trim();
+
+    AppStore.runGas('saveSingleContractRecord', AppStore.state.fiscalYear, {
+      profile: Object.assign({}, uiState.profile, { mainClinic: mainC }),
+      calcInput: {
+        baseWage: b.baseInfo.baseWage, teisho: b.baseInfo.teisho, evalRaise: b.baseInfo.evalRaise,
+        isManager: uiState.calcOpt.isManager, workHoliday: !!uiState.calcOpt.holState,
+        workNenmatsu: !!uiState.calcOpt.nenState, shinryoTarget: b.shinActive
+      },
+      calcResult: b.result, shiftText: memoVal,
+      shiftBreakText: uiState.manualMemoEdited ? memoVal : (b.formatted ? b.formatted.withBreak : memoVal),
+      changeReason: (uiState.entryType === 'convert' ? '常勤転換' : '新規採用') + (uiState.hasMidChange ? '（期中変更あり）' : ''),
+      startDate: (uiState.profile.hireDate || '').replace(/-/g, '/'), status: '保存済'
+    }).then(function(saveRes) {
+      if (withPdf && saveRes && saveRes.rowIndex) {
+        return AppStore.runGas('exportPdfBySheetRow', AppStore.state.fiscalYear, saveRes.rowIndex, {
+          customSuffix: document.getElementById('newPdfSuffix').value.trim(), maskConfidential: false
+        }).then(function(pdfRes) {
+          AppStore.showToast('PDF出力完了（同名上書き済）: ' + pdfRes.fileName);
+          AppStore.renderPdfResultCard('newPdfResultSlot', pdfRes);
+          AppStore.openPdfPreview(pdfRes);
+        });
+      }
+      AppStore.showToast('保存しました（v' + saveRes.version + '）');
+    }).then(function() {
+      return AppStore.refreshAllData();
+    }).catch(function(e) {
+      AppStore.showToast('エラー: ' + (e.message || e));
+    }).finally(function() {
+      btnSave.disabled = false; btnPdf.disabled = false;
+      btnSave.textContent = 'シート保存';
+      btnPdf.textContent = '保存 ＆ PDF出力';
+    });
+  }
+
+  return {
+    sumWeekHrs: sumWeekHrs,
+    autoResizeMemo: autoResizeMemo,
+    paintAll: paintAll,
+    runMasterSearch: runMasterSearch,
+    saveContract: saveContract
+  };
+})();
+</script>

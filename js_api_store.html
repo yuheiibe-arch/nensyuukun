@@ -1,0 +1,193 @@
+<script>
+/**
+ * ============================================================================
+ * js_api_store.html : GAS通信・年度動的状態・開院日ロック対応API
+ * 設計鉄則          : 1ファイル175行以内 / 基準日連動の拠点フィルタを全モードへ供給
+ * ============================================================================
+ */
+var AppStore = (function () {
+  function detectDefaultFiscalYear_() {
+    var now = new Date(), m = now.getMonth() + 1, y = now.getFullYear();
+    var curFy = m >= 4 ? y : y - 1;
+    return m >= 10 ? curFy + 1 : curFy;
+  }
+
+  var initFy = detectDefaultFiscalYear_();
+
+  var state = {
+    fiscalYear: initFy,
+    prevFiscalYear: initFy - 1,
+    isSyncing: true,
+    activeMode: 'new',
+    contracts2026: [],
+    contracts2027: [],
+    busyShifts: [],
+    prevRefMap: { byMedNo: {}, byNormName: {} },
+    clinicsMaster: [],
+    clinicList: [],
+    listeners: []
+  };
+
+  function getActiveFiscalYear() {
+    return Number(state.fiscalYear) || detectDefaultFiscalYear_();
+  }
+
+  function getDefaultDates() {
+    var fy = getActiveFiscalYear();
+    return {
+      fiscalYear: fy, prevFiscalYear: fy - 1,
+      startDate: fy + '-04-01', endDate: (fy + 1) + '-03-31', midDate: fy + '-07-01'
+    };
+  }
+
+  function onDomReady(fn) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn);
+    else setTimeout(fn, 0);
+  }
+
+  function runGas(fnName) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    return new Promise(function(resolve, reject) {
+      if (typeof google === 'undefined' || !google.script || !google.script.run) {
+        reject(new Error('GAS環境外')); return;
+      }
+      var runner = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+      runner[fnName].apply(runner, args);
+    });
+  }
+
+  function showToast(msg) {
+    var area = document.getElementById('toastArea');
+    if (!area) return;
+    var el = document.createElement('div');
+    el.className = 'toast'; el.textContent = msg;
+    area.appendChild(el);
+    setTimeout(function() { el.remove(); }, 3200);
+  }
+
+  function fmtYen(n) {
+    if (n === '' || n === null || n === undefined || isNaN(Number(n))) return '—';
+    return '¥ ' + Number(n).toLocaleString('ja-JP');
+  }
+
+  function escHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, function(c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; });
+  }
+
+  function openPdfPreview(pdfRes) {
+    if (!pdfRes) return;
+    var modal = document.getElementById('pdfPreviewModal');
+    var frame = document.getElementById('pdfPreviewFrame');
+    var titleEl = document.getElementById('pdfModalTitle');
+    var extLink = document.getElementById('pdfModalExternalLink');
+    var folderLink = document.getElementById('pdfModalFolderLink');
+    if (!modal || !frame) { if (pdfRes.url) window.open(pdfRes.url, '_blank'); return; }
+
+    var fileId = pdfRes.fileId || '';
+    if (!fileId && pdfRes.url) {
+      var m = String(pdfRes.url).match(/\/d\/([a-zA-Z0-9_-]+)/);
+      if (m) fileId = m[1];
+    }
+    var previewUrl = fileId ? ('https://drive.google.com/file/d/' + fileId + '/preview') : pdfRes.url;
+    titleEl.textContent = pdfRes.fileName || '年収計算書.pdf';
+    extLink.href = pdfRes.url || previewUrl;
+    if (folderLink) {
+      if (pdfRes.folderUrl) { folderLink.href = pdfRes.folderUrl; folderLink.style.display = 'inline-flex'; }
+      else { folderLink.style.display = 'none'; }
+    }
+    frame.src = previewUrl;
+    modal.style.display = 'flex';
+  }
+
+  function closePdfPreview_() {
+    var modal = document.getElementById('pdfPreviewModal'), frame = document.getElementById('pdfPreviewFrame');
+    if (modal) modal.style.display = 'none';
+    if (frame) frame.src = 'about:blank';
+  }
+
+  function renderPdfResultCard(slotId, pdfRes) {
+    var box = document.getElementById(slotId);
+    if (!box || !pdfRes) return;
+    var hasFolder = !!pdfRes.folderUrl;
+    box.style.display = 'block';
+    box.className = 'pdf-ready-box';
+    box.innerHTML =
+      '<div class="pdf-ready-name">📄 ' + escHtml(pdfRes.fileName || 'PDF出力済') + '（同名上書き済）</div>' +
+      '<div class="' + (hasFolder ? 'pdf-ready-actions-3' : 'pdf-ready-actions') + '">' +
+        '<button type="button" class="btn-secondary" data-reopen-pdf="1" style="padding:5px 6px;font-size:11px;">🔍 プレビュー</button>' +
+        '<a href="' + escHtml(pdfRes.url || '#') + '" target="_blank" rel="noopener" class="btn-secondary" style="padding:5px 6px;font-size:11px;color:#1D4ED8;border-color:#93C5FD;">↗ PDFを開く</a>' +
+        (hasFolder ? '<a href="' + escHtml(pdfRes.folderUrl) + '" target="_blank" rel="noopener" class="btn-secondary" style="padding:5px 6px;font-size:11px;color:#047857;border-color:#6EE7B7;">📁 保存先フォルダ</a>' : '') +
+      '</div>';
+    var btn = box.querySelector('[data-reopen-pdf]');
+    if (btn) btn.addEventListener('click', function() { openPdfPreview(pdfRes); });
+  }
+
+  function onDataReady(fn) { state.listeners.push(fn); }
+  function notifyDataReady() { state.listeners.forEach(function(fn) { try { fn(state); } catch (e) { console.error(e); } }); }
+
+  function refreshAllData() {
+    var badge = document.getElementById('fyBadge');
+    state.isSyncing = true;
+    if (badge) badge.textContent = 'マスタ同期中...';
+    return runGas('getAppBootstrapData').then(function(boot) {
+      state.isSyncing = false;
+      if (boot) {
+        if (boot.fiscalYear) state.fiscalYear = Number(boot.fiscalYear);
+        if (boot.prevFiscalYear) state.prevFiscalYear = Number(boot.prevFiscalYear);
+        state.clinicsMaster = ClinicHelper.sortClinics(boot.clinics || []);
+        state.clinicList = state.clinicsMaster.map(function(c) { return c.base; });
+        state.busyShifts = boot.busyShifts || [];
+        state.contracts2026 = boot.contractsPrev || boot.contracts2026 || [];
+        state.contracts2027 = boot.contractsTarget || boot.contracts2027 || [];
+        state.prevRefMap = boot.prevRefMap || { byMedNo: {}, byNormName: {} };
+        if (boot.errors && boot.errors.length > 0) showToast('マスタ読込注意: ' + boot.errors[0]);
+      }
+      if (badge) badge.textContent = state.fiscalYear + '年度（' + state.clinicsMaster.length + '拠点）';
+      notifyDataReady();
+    }).catch(function(e) {
+      state.isSyncing = false;
+      if (badge) badge.textContent = state.fiscalYear + '年度（未同期）';
+      showToast('マスタ取得エラー: ' + (e.message || e));
+      notifyDataReady();
+    });
+  }
+
+  function switchMode(modeKey) {
+    state.activeMode = modeKey;
+    document.querySelectorAll('.mode-tab').forEach(function(btn) {
+      var active = btn.dataset.mode === modeKey;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    document.querySelectorAll('.mode-view').forEach(function(sec) { sec.classList.toggle('is-active', sec.id === 'view-' + modeKey); });
+    notifyDataReady();
+  }
+
+  onDomReady(function() {
+    document.querySelectorAll('.mode-tab').forEach(function(btn) { btn.addEventListener('click', function() { switchMode(btn.dataset.mode); }); });
+    var relBtn = document.getElementById('btnReloadMaster');
+    if (relBtn) relBtn.addEventListener('click', function() { refreshAllData().then(function() { showToast('最新の拠点・医師マスタを同期しました'); }); });
+    var pClose = document.getElementById('pdfModalCloseBtn');
+    if (pClose) pClose.addEventListener('click', closePdfPreview_);
+    var pModal = document.getElementById('pdfPreviewModal');
+    if (pModal) pModal.addEventListener('click', function(e) { if (e.target.id === 'pdfPreviewModal') closePdfPreview_(); });
+    refreshAllData();
+  });
+
+  return {
+    state: state, getActiveFiscalYear: getActiveFiscalYear, getDefaultDates: getDefaultDates,
+    onDomReady: onDomReady, runGas: runGas, showToast: showToast, fmtYen: fmtYen, escHtml: escHtml,
+    onDataReady: onDataReady, refreshAllData: refreshAllData, switchMode: switchMode,
+    isClinicOpenOn: function(base, dStr) { return ClinicHelper.isOpenedBy(ClinicHelper.getClinicMeta(state.clinicsMaster, base), dStr); },
+    getAreas: function(dStr) { return ClinicHelper.extractAreas(state.clinicsMaster, dStr); },
+    getAreasWithCount: function(dStr) { return ClinicHelper.extractAreasWithCount(state.clinicsMaster, dStr); },
+    getGroupsByArea: function(a, dStr) { return ClinicHelper.extractGroupsByArea(state.clinicsMaster, a, dStr); },
+    getGroupStyleVars: function(g) { return ClinicHelper.getGroupStyleVars(g); },
+    getFilteredClinics: function(a, g, s, dStr) { return ClinicHelper.getFilteredClinics(state.clinicsMaster, a, g, s, dStr); },
+    buildGroupedClinicOptionsHtml: function(a, g, v, p, dStr) { return ClinicHelper.buildGroupedOptionsHtml(state.clinicsMaster, a, g, v, p, dStr); },
+    getClinicMeta: function(b) { return ClinicHelper.getClinicMeta(state.clinicsMaster, b); },
+    getVacancyInfo: function(b, d, j, i, m, sp) { return ClinicHelper.getVacancyInfo(state.clinicsMaster, state.busyShifts, b, d, j, i, m, sp); },
+    openPdfPreview: openPdfPreview, renderPdfResultCard: renderPdfResultCard
+  };
+})();
+</script>

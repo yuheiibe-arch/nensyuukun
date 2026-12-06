@@ -1,0 +1,338 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_new_view.html : ① 新規・常勤転換モード 画面描画（開院日ロック完全連動版）
+ * 設計鉄則              : 1ファイル280行以内 / 基準日時点で開院済みの拠点のみ描画
+ * ============================================================================
+ */
+var ModeNewView = (function () {
+  function getBirthBounds(unlocked) {
+    var curY = new Date().getFullYear();
+    var maxYear = unlocked ? (curY - 24) : (curY - 30);
+    var minYear = unlocked ? (curY - 85) : (curY - 64);
+    return {
+      defaultDate: (curY - 30) + '-01-01',
+      maxDate: maxYear + '-12-31',
+      minDate: minYear + '-01-01'
+    };
+  }
+
+  function renderWorkspace(host, entryType) {
+    var isConvert = entryType === 'convert';
+    var bb = getBirthBounds(false);
+
+    host.innerHTML =
+      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px;">' +
+        '<div style="display:flex;align-items:center;gap:8px;">' +
+          '<button type="button" class="btn-ghost" id="btnBackToEntryGate">← 入口選択に戻る</button>' +
+          '<span class="fy-pill" style="background:#09090B;color:#FFF;">' + (isConvert ? '既存医師からの常勤転換' : '新規採用（外部候補者）') + '</span>' +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:6px;">' +
+          '<button type="button" class="btn-ghost" id="btnClearConditionsOnly" style="padding:5px 10px;font-size:11.5px;color:var(--ink-700);">契約条件のみクリア</button>' +
+          '<button type="button" class="btn-ghost" id="btnClearAllInputs" style="padding:5px 10px;font-size:11.5px;color:var(--ink-700);">入力全クリア</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="cockpit-3pane">' +
+        '<div class="pane-stack">' +
+          '<div class="card">' +
+            '<div class="card-head"><h2 class="card-title">' + (isConvert ? '在籍マスタ検索・基本条件' : '候補者情報・基本条件') + '</h2></div>' +
+            '<div class="card-body">' +
+              '<div id="newSelectedDocBar" class="selected-doc-bar" style="display:none;">' +
+                '<div id="newSelectedDocTitle" style="font-weight:700;font-size:13px;"></div>' +
+                '<button type="button" class="topbar-btn" id="btnClearSelectedDoc">変更</button>' +
+              '</div>' +
+
+              '<div id="newSearchWrap" style="display:' + (isConvert ? 'block' : 'none') + ';margin-bottom:12px;">' +
+                '<div class="field"><input type="text" id="newMasterQuery" placeholder="氏名・カナ・医籍番号で検索..."></div>' +
+                '<div class="filter-pills" style="margin-top:6px;">' +
+                  '<label class="f-pill is-on" id="pillPed"><input type="checkbox" id="fltPedOnly" checked>小児科</label>' +
+                  '<label class="f-pill" id="pillPedVac"><input type="checkbox" id="fltPedVac">ワクチン専任</label>' +
+                  '<label class="f-pill" id="pillInt"><input type="checkbox" id="fltInternal">内科</label>' +
+                '</div>' +
+                '<div id="newCandidateBox"></div>' +
+              '</div>' +
+
+              '<div class="form-grid">' +
+                '<div class="field"><label>姓</label><input type="text" id="newLastName" placeholder="例: 日本"></div>' +
+                '<div class="field"><label>名</label><input type="text" id="newFirstName" placeholder="例: 花子"></div>' +
+                '<div class="field"><label>セイ</label><input type="text" id="newKanaLast" placeholder="例: ニホン"></div>' +
+                '<div class="field"><label>メイ</label><input type="text" id="newKanaFirst" placeholder="例: ハナコ"></div>' +
+                '<div class="field">' +
+                  '<label><span id="lblBirthRange">生年月日 (30–64)</span><button type="button" class="mini-unlock-btn" id="btnUnlockAge">制限解除</button></label>' +
+                  '<input type="date" id="newBirthDate" min="' + bb.minDate + '" max="' + bb.maxDate + '">' +
+                '</div>' +
+                '<div class="field"><label>免許取得年（西暦）</label><input type="number" id="newGradYear" placeholder="例: ' + (new Date().getFullYear() - 7) + '"></div>' +
+                '<div class="field"><label>科目</label><select id="newSpecialty"><option value="小児科">小児科</option><option value="内科">内科</option></select></div>' +
+                '<div class="field"><label>医籍番号</label><input type="text" id="newMedNo"></div>' +
+                '<div class="field"><label>入職・開始日</label><input type="date" id="newHireDate"></div>' +
+                '<div class="field"><label>契約満了日（1年自動）</label><input type="date" id="newEndDate"></div>' +
+                '<div class="field"><label>主務拠点（未定可）</label><select id="newMainClinic"></select></div>' +
+                '<div class="field"><label>時給手入力（任意）</label><input type="number" id="newWageOverride" step="50" placeholder="自動算出"></div>' +
+              '</div>' +
+
+              '<div class="req-cond-box" id="newReqCondBox">' +
+                '<div class="req-cond-head">' +
+                  '<span>祝日・年末年始勤務の確認</span>' +
+                  '<span class="req-badge" id="newReqBadge">必須・未選択</span>' +
+                '</div>' +
+                '<div class="req-row">' +
+                  '<span>祝日勤務</span>' +
+                  '<div class="req-choice-group">' +
+                    '<button type="button" class="req-choice-btn" data-req-type="hol" data-val="no">勤務なし</button>' +
+                    '<button type="button" class="req-choice-btn" data-req-type="hol" data-val="yes">勤務あり</button>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="req-row">' +
+                  '<span>年末年始勤務</span>' +
+                  '<div class="req-choice-group">' +
+                    '<button type="button" class="req-choice-btn" data-req-type="nen" data-val="no">勤務なし</button>' +
+                    '<button type="button" class="req-choice-btn" data-req-type="nen" data-val="yes">勤務あり</button>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+
+              '<div class="filter-pills" style="margin-top:12px;">' +
+                '<label class="f-pill" id="pillMgr"><input type="checkbox" id="newIsMgr">管理医師</label>' +
+                '<label class="f-pill" id="pillShin"><input type="checkbox" id="newShinryo">改定加算 3.2%</label>' +
+              '</div>' +
+              '<div id="newAutoChips" class="chip-row"></div>' +
+              '<div id="newShinryoAlert" class="alert-soft" style="display:none;"></div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="pane-stack">' +
+          '<div class="card">' +
+            '<div class="card-head">' +
+              '<div class="seg-group" id="newBuildModeSeg">' +
+                '<button type="button" class="seg-btn is-active" data-bmode="vacancy">空き枠から選ぶ</button>' +
+                '<button type="button" class="seg-btn" data-bmode="timeonly">時間のみで提示</button>' +
+                '<button type="button" class="seg-btn" data-bmode="free">拠点自由指定</button>' +
+              '</div>' +
+              '<button type="button" class="btn-secondary" id="btnToggleMidChange" style="padding:5px 10px;">＋ 期中変更（2期間）を設定</button>' +
+            '</div>' +
+
+            '<div class="card-body">' +
+              '<div id="newMidChangePanel" class="period-bar" style="display:none;">' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">' +
+                  '<div style="display:flex;align-items:center;gap:8px;">' +
+                    '<span style="font-size:12px;font-weight:700;">期中切替日（後半開始日）:</span>' +
+                    '<input type="date" id="newMidChangeDate" style="width:155px;padding:4px 8px;border:1px solid var(--border-strong);border-radius:5px;font-weight:700;">' +
+                  '</div>' +
+                  '<button type="button" class="btn-ghost" id="btnCopyP1ToP2" style="padding:4px 10px;font-size:11.5px;">前半シフトを後半へコピー</button>' +
+                '</div>' +
+                '<div class="period-tabs">' +
+                  '<button type="button" class="period-tab-btn is-active" id="tabPeriod1" data-pidx="1">① 前半期間</button>' +
+                  '<button type="button" class="period-tab-btn" id="tabPeriod2" data-pidx="2">② 後半期間</button>' +
+                '</div>' +
+              '</div>' +
+
+              '<div id="newFilterToolbar" style="margin-bottom:12px;">' +
+                '<div class="area-bar-box" id="newAreaBoxWrap">' +
+                  '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">' +
+                    '<span class="area-bar-label">🌐 エリア切替：</span>' +
+                    '<div id="newAreaSeg" class="area-switch-row"></div>' +
+                  '</div>' +
+                  '<div id="newVacancyOptRow">' +
+                    '<label class="f-pill" id="pillIgnorePt"><input type="checkbox" id="newIgnorePt">定期非常勤を無視して空き枠化</label>' +
+                  '</div>' +
+                '</div>' +
+
+                '<div class="clinic-quick-bar">' +
+                  '<input type="text" id="newClinicQuickQuery" placeholder="🔍 選択エリア内の拠点名で絞り込み...">' +
+                  '<button type="button" class="btn-ghost" id="btnClearClinicQuery" style="display:none;padding:5px 9px;">✕ クリア</button>' +
+                '</div>' +
+
+                '<div id="newGroupBar" class="filter-pills"></div>' +
+              '</div>' +
+
+              '<div id="newShiftList"></div>' +
+
+              '<div class="gauge-wrap">' +
+                '<div class="gauge-top">' +
+                  '<div style="display:flex;align-items:center;gap:8px;">' +
+                    '<span style="font-size:12.5px;font-weight:700;color:var(--ink-700);" id="newGaugeTitle">週労働時間</span>' +
+                    '<button type="button" class="mini-unlock-btn" id="btnUnlockMinHours">24h下限解除 (20h〜)</button>' +
+                  '</div>' +
+                  '<div style="display:flex;align-items:center;gap:8px;">' +
+                    '<span id="newHrsStatusBadge" class="hrs-status-pill">シフト未設定</span>' +
+                    '<span class="week-hrs-big num" id="newGaugeLabel">0 時間</span>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="gauge-track"><div class="gauge-bar-fill" id="newGaugeFill"></div></div>' +
+              '</div>' +
+
+              '<div class="field" style="margin-top:14px;">' +
+                '<label>' +
+                  '<span>確定シフト（契約期間・期中変更反映）</span>' +
+                  '<button type="button" class="mini-unlock-btn" id="btnResetShiftMemo" style="display:none;">自動整形に戻す</button>' +
+                '</label>' +
+                '<textarea id="newShiftPreview" class="shift-memo-ta" rows="9" placeholder="シフト枠を追加すると期間付きで自動生成されます（手修正も可能）"></textarea>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="sticky-col">' +
+          '<div class="card">' +
+            '<div id="newCalcTargetBar" style="display:none;padding:8px 14px;background:#18181B;border-bottom:1px solid #27272A;justify-content:space-between;align-items:center;">' +
+              '<span style="color:#A1A1AA;font-size:11px;font-weight:700;">金額表示対象</span>' +
+              '<div class="seg-group" style="background:#27272A;border-color:#3F3F46;">' +
+                '<button type="button" class="seg-btn is-active" data-ctarget="1" style="color:#E4E4E7;padding:3px 9px;font-size:11px;">① 前半</button>' +
+                '<button type="button" class="seg-btn" data-ctarget="2" style="color:#E4E4E7;padding:3px 9px;font-size:11px;">② 後半</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="comp-hero">' +
+              '<div class="comp-kicker" id="newHeroKicker">確定提示年収（年額）</div>' +
+              '<div class="comp-annual num" id="newHeroAnnual">—</div>' +
+              '<div class="comp-monthly num"><span>月給総額</span><span id="newHeroMonthly">—</span></div>' +
+            '</div>' +
+            '<table class="kv-table">' +
+              '<tr><th>週所定労働時間</th><td class="num" id="newKvWeekHrs" style="font-size:14px;color:var(--blue);">—</td></tr>' +
+              '<tr><th>基本時給</th><td class="num" id="newKvBaseWage">—</td></tr>' +
+              '<tr><th>基本給（月額）</th><td class="num" id="newKvKihon">—</td></tr>' +
+              '<tr><th>役職手当（月額）</th><td class="num" id="newKvYaku">—</td></tr>' +
+              '<tr><th>診療報酬改定手当</th><td class="num" id="newKvKasan">—</td></tr>' +
+              '<tr><th>内加算手当</th><td class="num" id="newKvUchi">—</td></tr>' +
+              '<tr><th>平均時給</th><td class="num" id="newKvAvgWage">—</td></tr>' +
+              '<tr><th>確定理論年収</th><td class="num" id="newKvRiron">—</td></tr>' +
+              '<tr><th>年間総労働時間</th><td class="num" id="newKvYearHrs">—</td></tr>' +
+            '</table>' +
+            '<div class="card-body">' +
+              '<div class="field" style="margin-bottom:10px;"><label>別名サフィックス（空欄＝同名上書き）</label><input type="text" id="newPdfSuffix" placeholder="空欄なら既存PDFを上書き更新"></div>' +
+              '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">' +
+                '<button type="button" class="btn-secondary" id="btnSaveNewContract">シート保存</button>' +
+                '<button type="button" class="btn-primary" id="btnSaveAndPdfNew">保存 ＆ PDF出力</button>' +
+              '</div>' +
+              '<div id="newPdfResultSlot" style="display:none;"></div>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="card">' +
+            '<div class="card-head"><h2 class="card-title">祝日・年末年始 マトリクス</h2></div>' +
+            '<div id="newFourCasesWrap"></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function renderAreaButtons(activeArea, refDate, onSelectArea) {
+    var seg = document.getElementById('newAreaSeg');
+    if (!seg) return;
+    var info = AppStore.getAreasWithCount(refDate);
+    if (!info.areas.length) {
+      seg.innerHTML = '<span style="font-size:12px;color:var(--ink-400);">同期中...</span>';
+      return;
+    }
+    seg.innerHTML = info.areas.map(function(a) {
+      var cnt = info.counts[a] || 0;
+      return '<button type="button" class="area-pill-btn ' + (a === activeArea ? 'is-active' : '') + '" data-area="' + AppStore.escHtml(a) + '">' +
+        AppStore.escHtml(a) + '<span class="area-cnt num">' + cnt + '</span></button>';
+    }).join('');
+    seg.querySelectorAll('[data-area]').forEach(function(btn) {
+      btn.addEventListener('click', function() { if (onSelectArea) onSelectArea(btn.dataset.area); });
+    });
+  }
+
+  function renderGroupPills(area, selectedGroups, refDate, onToggleGroups) {
+    var bar = document.getElementById('newGroupBar');
+    if (!bar) return;
+    var areaGroups = AppStore.getGroupsByArea(area, refDate);
+    if (!areaGroups.length) { bar.innerHTML = ''; bar.style.display = 'none'; return; }
+    bar.style.display = 'flex';
+    bar.innerHTML = areaGroups.map(function(g) {
+      var isOn = selectedGroups.indexOf(g) !== -1;
+      var gStyle = AppStore.getGroupStyleVars(g);
+      return '<label class="f-pill ' + (isOn ? 'is-on' : '') + '" style="' + gStyle + '">' +
+        '<input type="checkbox" name="newAreaGrp" value="' + AppStore.escHtml(g) + '" ' + (isOn ? 'checked' : '') + '>' +
+        AppStore.escHtml(g) + '</label>';
+    }).join('');
+
+    bar.querySelectorAll('input[name="newAreaGrp"]').forEach(function(cb) {
+      cb.addEventListener('change', function() {
+        if (cb.parentElement) cb.parentElement.classList.toggle('is-on', cb.checked);
+        var checked = Array.from(bar.querySelectorAll('input[name="newAreaGrp"]:checked')).map(function(el) { return el.value; });
+        if (onToggleGroups) onToggleGroups(checked);
+      });
+    });
+  }
+
+  function refreshMainClinicDropdown(area, groups, currentVal, refDate) {
+    var sel = document.getElementById('newMainClinic');
+    if (!sel) return;
+    sel.innerHTML = AppStore.buildGroupedClinicOptionsHtml(area, groups, currentVal, '未定（時間のみ）', refDate);
+  }
+
+  function syncTogglePills() {
+    [['fltPedOnly', 'pillPed'], ['fltPedVac', 'pillPedVac'], ['fltInternal', 'pillInt'],
+     ['newIsMgr', 'pillMgr'], ['newShinryo', 'pillShin'], ['newIgnorePt', 'pillIgnorePt']].forEach(function(pair) {
+      var cb = document.getElementById(pair[0]), pill = document.getElementById(pair[1]);
+      if (cb && pill) pill.classList.toggle('is-on', cb.checked);
+    });
+  }
+
+  function paintRequiredHolidayNenmatsu(holState, nenState) {
+    document.querySelectorAll('#view-new .req-choice-btn').forEach(function(btn) {
+      var t = btn.dataset.reqType, v = btn.dataset.val;
+      var cur = t === 'hol' ? holState : nenState;
+      btn.classList.toggle('is-selected-no', cur === false && v === 'no');
+      btn.classList.toggle('is-selected-yes', cur === true && v === 'yes');
+    });
+    var bothSelected = (holState !== null && nenState !== null);
+    var box = document.getElementById('newReqCondBox'), badge = document.getElementById('newReqBadge');
+    if (box) box.classList.toggle('is-complete', bothSelected);
+    if (badge) badge.textContent = bothSelected ? '確認済 ✓' : '必須・未選択';
+  }
+
+  function writeForm(profile, calcOpt) {
+    var dt = AppStore.getDefaultDates();
+    document.getElementById('newLastName').value = profile.lastName || '';
+    document.getElementById('newFirstName').value = profile.firstName || '';
+    document.getElementById('newKanaLast').value = profile.kanaLast || '';
+    document.getElementById('newKanaFirst').value = profile.kanaFirst || '';
+    document.getElementById('newBirthDate').value = profile.birthDate || getBirthBounds(false).defaultDate;
+    document.getElementById('newGradYear').value = profile.gradYear || '';
+    document.getElementById('newSpecialty').value = profile.specialty || '小児科';
+    document.getElementById('newMedNo').value = profile.medNo || '';
+    document.getElementById('newHireDate').value = profile.hireDate || dt.startDate;
+    document.getElementById('newEndDate').value = profile.endDate || dt.endDate;
+    document.getElementById('newMainClinic').value = profile.mainClinic || '';
+    document.getElementById('newWageOverride').value = calcOpt.baseWageOverride || '';
+    document.getElementById('newIsMgr').checked = !!calcOpt.isManager;
+    paintRequiredHolidayNenmatsu(calcOpt.holState, calcOpt.nenState);
+    syncTogglePills();
+  }
+
+  function readForm(profile, calcOpt) {
+    profile.lastName = document.getElementById('newLastName').value.trim();
+    profile.firstName = document.getElementById('newFirstName').value.trim();
+    profile.name = [profile.lastName, profile.firstName].filter(Boolean).join(' ');
+    profile.kanaLast = document.getElementById('newKanaLast').value.trim();
+    profile.kanaFirst = document.getElementById('newKanaFirst').value.trim();
+    profile.kana = [profile.kanaLast, profile.kanaFirst].filter(Boolean).join(' ');
+    profile.birthDate = document.getElementById('newBirthDate').value;
+    profile.gradYear = document.getElementById('newGradYear').value.trim();
+    profile.specialty = document.getElementById('newSpecialty').value;
+    profile.medNo = document.getElementById('newMedNo').value.trim();
+    profile.hireDate = document.getElementById('newHireDate').value;
+    profile.endDate = document.getElementById('newEndDate').value;
+    profile.mainClinic = document.getElementById('newMainClinic').value;
+    calcOpt.baseWageOverride = document.getElementById('newWageOverride').value.trim();
+    calcOpt.isManager = document.getElementById('newIsMgr').checked;
+    syncTogglePills();
+  }
+
+  return {
+    getBirthBounds: getBirthBounds,
+    renderWorkspace: renderWorkspace,
+    renderAreaButtons: renderAreaButtons,
+    renderGroupPills: renderGroupPills,
+    refreshMainClinicDropdown: refreshMainClinicDropdown,
+    syncTogglePills: syncTogglePills,
+    paintRequiredHolidayNenmatsu: paintRequiredHolidayNenmatsu,
+    writeForm: writeForm,
+    readForm: readForm
+  };
+})();
+</script>

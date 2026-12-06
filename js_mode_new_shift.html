@@ -1,0 +1,145 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_new_shift.html : シフトボード一覧描画（行の淡色着色＆土日カラー対応版）
+ * 設計鉄則               : 1ファイル150行以内 / 拠点グループ色ティントと土日色を付与
+ * ============================================================================
+ */
+var ModeNewShift = (function () {
+  function openShiftModal(opts) {
+    ModeNewModal.open(opts);
+  }
+
+  function renderBoard(containerId, slots, filterCtx, onChange) {
+    var wrap = document.getElementById(containerId);
+    if (!wrap) return;
+    var mode = filterCtx.shiftBuildMode || 'free';
+    var activeDow = filterCtx.activeVacancyDow || '月';
+    var qClinic = String(filterCtx.clinicQuery || '').normalize('NFKC').trim().toLowerCase();
+    var spec = filterCtx.specialty || '小児科';
+    var refDate = filterCtx.joinDate || '';
+
+    var topHtml = '';
+    if (mode === 'vacancy') {
+      topHtml += '<div class="dow-add-bar">' + NenshuCalc.WEEKDAYS.map(function(w) {
+        return '<button type="button" class="dow-add-btn ' + (activeDow === w ? 'is-day-active' : '') + '" data-dow="' + w + '" data-vac-dow="' + w + '">' + w + '曜の空き</button>';
+      }).join('') + '</div>';
+
+      if (AppStore.state.isSyncing && AppStore.state.clinicsMaster.length === 0) {
+        topHtml += '<div class="vacancy-scroll"><div style="padding:18px;text-align:center;color:var(--ink-500);font-size:12.5px;">🔄 『拠点名』シートから最新の拠点・空き枠を読み込み中...</div></div>';
+      } else {
+        var clinics = qClinic
+          ? AppStore.state.clinicsMaster.filter(function(c) {
+              if (c.isHidden || c.area === '共通') return false;
+              if (!AppStore.isClinicOpenOn(c.base, refDate)) return false;
+              if (filterCtx.area && c.area !== filterCtx.area) return false;
+              if (Array.isArray(c.subjs) && c.subjs.indexOf(spec) === -1) return false;
+              return (c.base + ' ' + (c.group || '')).normalize('NFKC').toLowerCase().indexOf(qClinic) !== -1;
+            })
+          : AppStore.getFilteredClinics(filterCtx.area, filterCtx.groups, spec, refDate);
+
+        var vacRows = [];
+        clinics.forEach(function(c) {
+          var v = AppStore.getVacancyInfo(c.base, activeDow, refDate, filterCtx.ignoreParttime, slots, spec);
+          if (v.isUnopened) return;
+          if (!v.availText && !qClinic) return;
+          var gEsc = AppStore.escHtml(c.group || ''), bEsc = AppStore.escHtml(c.base);
+          var gStyle = AppStore.getGroupStyleVars(c.group);
+          var statusHtml = v.availText
+            ? '<span class="vac-avail">空き: ' + AppStore.escHtml(v.availText) + '</span>'
+            : '<span style="font-size:12px;font-weight:700;color:#B45309;margin-left:8px;">⚠️ 1診埋まり（クリックで2診設定可）</span>';
+
+          vacRows.push(
+            '<div class="vac-item" data-pick-vac="' + bEsc + '" style="' + gStyle + '" role="button" tabindex="0">' +
+              '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;">' +
+                '<span class="grp-badge" style="' + gStyle + '">' + gEsc + '</span><b>' + bEsc + '</b>' + statusHtml +
+              '</div>' +
+              '<span class="vac-action-lbl">＋ 時間設定</span>' +
+            '</div>'
+          );
+        });
+        topHtml += '<div class="vacancy-scroll">' +
+          (vacRows.length ? vacRows.join('') : '<div style="padding:16px;text-align:center;color:var(--ink-400);font-size:12.5px;">該当する空き枠はありません</div>') +
+          '</div>';
+      }
+    } else {
+      topHtml += '<div class="dow-add-bar">' + NenshuCalc.WEEKDAYS.map(function(w) {
+        var has = slots.some(function(s) { return s.day === w; });
+        return '<button type="button" class="dow-add-btn ' + (has ? 'has-shift' : '') + '" data-dow="' + w + '" data-add-dow="' + w + '">＋ ' + w + '</button>';
+      }).join('') + '</div>';
+    }
+
+    var listHtml = slots.length === 0
+      ? '<div class="shift-board-empty">' + (mode === 'timeonly' ? '上の曜日ボタンを押して「時間のみ（拠点未定）」の枠を追加してください' : '選択したシフト枠がここに大きく表示されます') + '</div>'
+      : '<div class="shift-card-list">' + slots.map(function(s, idx) {
+          var hrs = NenshuCalc.calcSlotHours(s);
+          var hasClinic = !!(s.clinic && s.clinic !== '拠点未定');
+          var meta = hasClinic ? AppStore.getClinicMeta(s.clinic) : { group: '' };
+          var gEsc = AppStore.escHtml(meta.group || '');
+          var gStyle = meta.group ? AppStore.getGroupStyleVars(meta.group) : '';
+          var dEsc = AppStore.escHtml(s.day);
+          return '<div class="shift-row-card" data-edit-row="' + idx + '" data-dow="' + dEsc + '" style="' + gStyle + '" title="クリックして時間帯・拠点を編集">' +
+            '<span class="shift-dow-tag" data-dow="' + dEsc + '">' + dEsc + '</span>' +
+            '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;">' +
+              (meta.group ? '<span class="grp-badge" style="' + gStyle + '">' + gEsc + '</span>' : '') +
+              '<span class="shift-clinic-name">' + (hasClinic ? AppStore.escHtml(s.clinic) : '拠点未定（時間のみ）') + '</span>' +
+            '</div>' +
+            '<span class="shift-time-str num">' + AppStore.escHtml(s.start) + ' – ' + AppStore.escHtml(s.end) + '</span>' +
+            '<span class="shift-hours-pill num">' + hrs + 'h</span>' +
+            '<div style="display:flex;gap:4px;">' +
+              '<span class="btn-ghost" style="padding:3px 9px;">編集</span>' +
+              '<button type="button" class="btn-ghost" data-del-slot="' + idx + '" style="padding:3px 9px;" title="削除">✕</button>' +
+            '</div></div>';
+        }).join('') + '</div>';
+
+    wrap.innerHTML = topHtml + listHtml;
+
+    var reopenAndSync = function(sl) { renderBoard(containerId, slots, filterCtx, onChange); if (onChange) onChange(sl); };
+
+    wrap.querySelectorAll('[data-vac-dow]').forEach(function(btn) {
+      btn.addEventListener('click', function() { if (filterCtx.onSwitchVacancyDow) filterCtx.onSwitchVacancyDow(btn.dataset.vacDow); });
+    });
+
+    wrap.querySelectorAll('[data-pick-vac]').forEach(function(rowEl) {
+      var pick = function() {
+        openShiftModal({
+          slots: slots, timeOnly: false, day: activeDow, area: filterCtx.area, groups: filterCtx.groups, specialty: spec,
+          defaultClinic: rowEl.dataset.pickVac, joinDate: refDate, ignoreParttime: filterCtx.ignoreParttime, onCommit: reopenAndSync
+        });
+      };
+      rowEl.addEventListener('click', pick);
+      rowEl.addEventListener('keydown', function(e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+    });
+
+    wrap.querySelectorAll('[data-add-dow]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        openShiftModal({
+          slots: slots, timeOnly: mode === 'timeonly', day: btn.dataset.addDow, area: filterCtx.area, groups: filterCtx.groups, specialty: spec,
+          defaultClinic: filterCtx.defaultClinic, joinDate: refDate, ignoreParttime: filterCtx.ignoreParttime, onCommit: reopenAndSync
+        });
+      });
+    });
+
+    wrap.querySelectorAll('[data-edit-row]').forEach(function(rowEl) {
+      rowEl.addEventListener('click', function(e) {
+        if (e.target.closest('[data-del-slot]')) return;
+        var idx = Number(rowEl.dataset.editRow);
+        openShiftModal({
+          slots: slots, timeOnly: (mode === 'timeonly' && !slots[idx].clinic), editIndex: idx, area: filterCtx.area, groups: filterCtx.groups, specialty: spec,
+          defaultClinic: filterCtx.defaultClinic, joinDate: refDate, ignoreParttime: filterCtx.ignoreParttime, onCommit: reopenAndSync
+        });
+      });
+    });
+
+    wrap.querySelectorAll('[data-del-slot]').forEach(function(btn) {
+      btn.addEventListener('click', function(e) {
+        e.stopPropagation();
+        slots.splice(Number(btn.dataset.delSlot), 1);
+        reopenAndSync();
+      });
+    });
+  }
+
+  return { renderBoard: renderBoard, openShiftModal: openShiftModal };
+})();
+</script>

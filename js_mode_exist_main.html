@@ -1,0 +1,347 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_exist_main.html : ② 既存常勤モード 制御（配列参照維持・確定シフト完全同期版）
+ * 設計鉄則                : 1ファイル245行以内 / slots配列の参照切り離し防止
+ * ============================================================================
+ */
+var ModeExist = (function () {
+  var st = {
+    initialized: false,
+    sourceKey: 'prev',
+    shiftBuildMode: 'free',
+    activeVacancyDow: '月',
+    minHoursUnlocked: false,
+    doctorList: [],
+    selectedIdx: 0,
+    area: '',
+    groups: [],
+    slots: [],
+    workHol: false,
+    workNen: false,
+    shinryoManual: null,
+    prevAnnualTeiji: 0
+  };
+
+  function getRefDate_() {
+    var el = document.getElementById('existStartDate');
+    return (el && el.value) ? el.value : AppStore.getDefaultDates().startDate;
+  }
+
+  function ensureAreaAndGroups_() {
+    var refD = getRefDate_();
+    var areas = AppStore.getAreas(refD);
+    if (!areas.length) return;
+    if (!st.area || areas.indexOf(st.area) === -1) {
+      st.area = areas[0];
+      st.groups = AppStore.getGroupsByArea(st.area, refD);
+    } else {
+      var avail = AppStore.getGroupsByArea(st.area, refD);
+      var kept = st.groups.filter(function(g) { return avail.indexOf(g) !== -1; });
+      st.groups = kept.length > 0 ? kept : avail;
+    }
+  }
+
+  function renderExistAreaControls_() {
+    ensureAreaAndGroups_();
+    ModeExistView.renderAreaAndGroups(st.area, st.groups, function(nextArea) {
+      st.area = nextArea;
+      st.groups = AppStore.getGroupsByArea(nextArea, getRefDate_());
+      renderExistAreaControls_();
+      ModeExistView.refreshClinicDropdown(st.area, document.getElementById('existMainClinic').value);
+      refreshExistBoard_();
+    }, function(checkedGroups) {
+      st.groups = checkedGroups;
+      refreshExistBoard_();
+    });
+  }
+
+  function boot() {
+    var host = document.getElementById('view-exist');
+    if (!host) return;
+    if (!st.initialized) {
+      st.initialized = true;
+      ModeExistView.renderLayout(host);
+      bindEvents_();
+    }
+    renderExistAreaControls_();
+    rebuildDoctorSelector_();
+  }
+
+  function rebuildDoctorSelector_() {
+    st.doctorList = (st.sourceKey === 'prev' ? AppStore.state.contracts2026 : AppStore.state.contracts2027) || [];
+    var sel = document.getElementById('existDoctorSelect');
+    var prog = document.getElementById('existProgressLabel');
+    if (!sel || !prog) return;
+
+    if (!st.doctorList.length) {
+      sel.innerHTML = '<option value="">データなし（同期を確認）</option>';
+      prog.textContent = '0 / 0';
+      return;
+    }
+    if (st.selectedIdx >= st.doctorList.length) st.selectedIdx = 0;
+    sel.innerHTML = st.doctorList.map(function(d, i) {
+      return '<option value="' + i + '" ' + (i === st.selectedIdx ? 'selected' : '') + '>' +
+        AppStore.escHtml(d['医師名']) + (d['主務拠点'] ? '（' + AppStore.escHtml(d['主務拠点']) + '）' : '') + '</option>';
+    }).join('');
+    selectDoctorByIndex_(st.selectedIdx);
+  }
+
+  function selectDoctorByIndex_(idx) {
+    if (!st.doctorList.length) return;
+    st.selectedIdx = (idx + st.doctorList.length) % st.doctorList.length;
+    document.getElementById('existDoctorSelect').value = String(st.selectedIdx);
+    document.getElementById('existProgressLabel').textContent = (st.selectedIdx + 1) + ' / ' + st.doctorList.length;
+    var pdfSlot = document.getElementById('existPdfResultSlot');
+    if (pdfSlot) pdfSlot.style.display = 'none';
+
+    var d = st.doctorList[st.selectedIdx];
+    var medNo = String(d['医籍番号'] || '').trim();
+    var normName = String(d['医師名'] || '').replace(/^[●★◎▼\s]+/, '').replace(/\s+/g, '');
+    var prevRef = (medNo && AppStore.state.prevRefMap.byMedNo[medNo]) || AppStore.state.prevRefMap.byNormName[normName] || null;
+    st.prevAnnualTeiji = prevRef ? Number(prevRef.prevAnnualTeiji) || 0 : (Number(d['確定提示年収']) || 0);
+    st.shinryoManual = null;
+
+    var mainC = String(d['主務拠点'] || (prevRef && prevRef.prevMainClinic) || '').trim();
+    if (mainC) {
+      var meta = AppStore.getClinicMeta(mainC);
+      var areas = AppStore.getAreas(getRefDate_());
+      if (meta.area && areas.indexOf(meta.area) !== -1) {
+        st.area = meta.area;
+        st.groups = AppStore.getGroupsByArea(st.area, getRefDate_());
+      }
+    }
+
+    var flags = ModeExistView.writeDoctorForm(d, prevRef, st.sourceKey === 'prev', st.area);
+    renderExistAreaControls_();
+    st.workHol = flags.workHol;
+    st.workNen = flags.workNen;
+    st.slots = parseShiftLinesToSlots_(d['勤務備考（休憩あり）'] || d['勤務備考'] || '', mainC);
+    refreshExistBoard_();
+    recalcAndPaint_();
+  }
+
+  function syncMemoTextFromSlots_() {
+    var curDoc = st.doctorList[st.selectedIdx] || {};
+    var startYmd = getRefDate_();
+    var formatted = NenshuCalc.formatContractSchedule({
+      startDate: startYmd, endDate: NenshuCalc.calcFiscalEndYmd(startYmd),
+      hasMidChange: false, slots1: st.slots, specialty: curDoc['専門'] || '',
+      holState: st.workHol, nenState: st.workNen
+    });
+    if (formatted && formatted.plain) document.getElementById('existRawShiftText').value = formatted.plain;
+  }
+
+  function refreshExistBoard_() {
+    var refD = getRefDate_();
+    for (var i = st.slots.length - 1; i >= 0; i--) {
+      if (st.slots[i].clinic && !AppStore.isClinicOpenOn(st.slots[i].clinic, refD)) {
+        st.slots.splice(i, 1);
+      }
+    }
+    var mainC = document.getElementById('existMainClinic').value || '';
+    var curDoc = st.doctorList[st.selectedIdx] || {};
+    ModeNewShift.renderBoard('existShiftList', st.slots, {
+      shiftBuildMode: st.shiftBuildMode, activeVacancyDow: st.activeVacancyDow,
+      ignoreParttime: false, area: st.area, groups: st.groups,
+      specialty: curDoc['専門'] || '小児科', joinDate: refD,
+      defaultClinic: mainC,
+      onSwitchVacancyDow: function(dow) { st.activeVacancyDow = dow; refreshExistBoard_(); }
+    }, function() {
+      refreshExistBoard_();
+      syncMemoTextFromSlots_();
+      recalcAndPaint_();
+    });
+  }
+
+  function parseShiftLinesToSlots_(rawText, defaultClinic) {
+    var slots = [];
+    String(rawText || '').split(/\r?\n/).forEach(function(line) {
+      var m = line.match(/(?:【([^】]+)】)?.*?([月火水木金土日])曜.*?(\d{1,2}:\d{2})\s*[～〜\-]\s*(\d{1,2}:\d{2})/);
+      if (m) {
+        var sTime = m[3].length === 4 ? '0' + m[3] : m[3];
+        var eTime = m[4].length === 4 ? '0' + m[4] : m[4];
+        var clinic = m[1] ? m[1].replace(/内科$/, '') : defaultClinic;
+        if (clinic) slots.push({ day: m[2], clinic: clinic, start: sTime, end: eTime, deductBreak: line.indexOf('休憩なし') === -1 });
+      }
+    });
+    return slots;
+  }
+
+  function bindEvents_() {
+    document.querySelectorAll('#existSourceSeg .seg-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        st.sourceKey = btn.dataset.src; st.selectedIdx = 0;
+        document.querySelectorAll('#existSourceSeg .seg-btn').forEach(function(b) { b.classList.toggle('is-active', b.dataset.src === st.sourceKey); });
+        rebuildDoctorSelector_();
+      });
+    });
+
+    document.getElementById('existDoctorSelect').addEventListener('change', function(e) { selectDoctorByIndex_(Number(e.target.value)); });
+    document.getElementById('btnExistPrev').addEventListener('click', function() { selectDoctorByIndex_(st.selectedIdx - 1); });
+    document.getElementById('btnExistNext').addEventListener('click', function() { selectDoctorByIndex_(st.selectedIdx + 1); });
+
+    document.querySelectorAll('#existBuildModeSeg .seg-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        st.shiftBuildMode = btn.dataset.ebmode;
+        document.querySelectorAll('#existBuildModeSeg .seg-btn').forEach(function(b) { b.classList.toggle('is-active', b.dataset.ebmode === st.shiftBuildMode); });
+        refreshExistBoard_();
+      });
+    });
+
+    document.getElementById('btnExistUnlockMinHours').addEventListener('click', function(e) {
+      st.minHoursUnlocked = !st.minHoursUnlocked;
+      e.target.classList.toggle('is-unlocked', st.minHoursUnlocked);
+      e.target.textContent = st.minHoursUnlocked ? '下限20h適用中' : '24h下限解除 (20h〜)';
+      recalcAndPaint_();
+    });
+
+    document.querySelectorAll('[data-ex-req]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var v = btn.dataset.val === 'yes';
+        if (btn.dataset.exReq === 'hol') st.workHol = v; else st.workNen = v;
+        ModeExistView.syncPills(st.workHol, st.workNen);
+        syncMemoTextFromSlots_(); recalcAndPaint_();
+      });
+    });
+
+    ['existPrevWage', 'existEvalRank', 'existGradYear', 'existHireDate', 'existBirthDate', 'existStartDate', 'existKanriDate', 'existMainClinic', 'existWageOverride'].forEach(function(id) {
+      var fn = function() {
+        if (id === 'existStartDate') {
+          renderExistAreaControls_();
+          ModeExistView.refreshClinicDropdown(st.area, document.getElementById('existMainClinic').value);
+          refreshExistBoard_();
+        }
+        recalcAndPaint_();
+      };
+      document.getElementById(id).addEventListener('input', fn);
+      document.getElementById(id).addEventListener('change', fn);
+    });
+
+    document.getElementById('existIsMgr').addEventListener('change', function() {
+      if (document.getElementById('existIsMgr').checked) st.shinryoManual = false;
+      ModeExistView.syncPills(st.workHol, st.workNen); recalcAndPaint_();
+    });
+    document.getElementById('existShinryo').addEventListener('change', function(e) {
+      st.shinryoManual = e.target.checked; ModeExistView.syncPills(st.workHol, st.workNen); recalcAndPaint_();
+    });
+
+    document.getElementById('btnSaveExist').addEventListener('click', function() { saveCurrent_(false, false); });
+    document.getElementById('btnSaveAndPdfExist').addEventListener('click', function() { saveCurrent_(true, false); });
+    document.getElementById('btnSaveAndNextExist').addEventListener('click', function() { saveCurrent_(false, true); });
+  }
+
+  function collectBundle_() {
+    var fy = AppStore.getActiveFiscalYear();
+    var prevBaseWage = Number(document.getElementById('existPrevWage').value) || 0;
+    var evalRank = document.getElementById('existEvalRank').value;
+    var gradYear = document.getElementById('existGradYear').value.trim();
+    var hireDate = document.getElementById('existHireDate').value.trim();
+    var birthDate = document.getElementById('existBirthDate').value;
+    var startDate = document.getElementById('existStartDate').value;
+    var kanriDate = document.getElementById('existKanriDate').value;
+    var wageOverride = document.getElementById('existWageOverride').value.trim();
+    var isMgr = document.getElementById('existIsMgr').checked;
+
+    var baseInfo = NenshuCalc.calcBaseWage({ fiscalYear: fy, gradYear: gradYear, hireYearMonth: hireDate, evalRank: evalRank, prevBaseWage: prevBaseWage, baseWageOverride: wageOverride });
+    var shinEval = NenshuCalc.checkShinryo({ fiscalYear: fy, startDate: startDate || (fy + '-04-01'), birthDate: birthDate, kanriAppointDate: kanriDate, isManager: isMgr });
+
+    var shinBox = document.getElementById('existShinryo');
+    var shinActive = false;
+    if (!shinEval.eligible) { shinBox.checked = false; shinBox.disabled = true; }
+    else { shinBox.disabled = false; shinActive = st.shinryoManual !== null ? !!st.shinryoManual : shinBox.checked; shinBox.checked = shinActive; }
+    ModeExistView.syncPills(st.workHol, st.workNen);
+
+    var result = NenshuCalc.calculateAll({ fiscalYear: fy, baseWage: baseInfo.baseWage || 0, shiftSlots: st.slots, isManager: isMgr, workHoliday: st.workHol, workNenmatsu: st.workNen, shinryoTarget: shinActive });
+    return { baseInfo: baseInfo, shinEval: shinEval, shinActive: shinActive, result: result, prevBaseWage: prevBaseWage, evalRank: evalRank, gradYear: gradYear, hireDate: hireDate, birthDate: birthDate, startDate: startDate, isMgr: isMgr };
+  }
+
+  function recalcAndPaint_() {
+    var b = collectBundle_(), bi = b.baseInfo, r = b.result;
+    var minReq = st.minHoursUnlocked ? 20 : 24;
+    var pct = Math.min(100, (r.weekHours / 40) * 100);
+    var fill = document.getElementById('existGaugeFill'), stBadge = document.getElementById('existHrsStatusBadge');
+    fill.style.width = pct + '%';
+    document.getElementById('existGaugeLabel').textContent = r.weekHours + ' 時間';
+
+    if (r.weekHours === 0) { fill.style.background = '#CBD5E1'; stBadge.textContent = 'シフト未解析'; stBadge.style.cssText = 'background:#F1F5F9;color:#64748B;'; }
+    else if (r.weekHours < minReq) { fill.style.background = '#DC2626'; stBadge.textContent = '基準未満（最低' + minReq + 'h）'; stBadge.style.cssText = 'background:#FEE2E2;color:#B91C1C;'; }
+    else { fill.style.background = '#059669'; stBadge.textContent = '適正'; stBadge.style.cssText = 'background:#DCFCE7;color:#166534;'; }
+
+    document.getElementById('existCalcChips').innerHTML =
+      '<span class="chip">卒後 <b>' + (bi.yearsAfterGrad ? bi.yearsAfterGrad + '年目' : '—') + '</b></span>' +
+      '<span class="chip">勤続 <b>' + (bi.tenureLabel || '—') + '</b></span>';
+
+    var alertEl = document.getElementById('existShinryoAlert');
+    var msg = b.shinEval.midChangeYm ? (b.shinEval.midChangeYm + '：' + b.shinEval.midChangeReason) : '';
+    alertEl.style.display = msg ? 'block' : 'none'; alertEl.textContent = msg;
+
+    var ok = !!(bi.baseWage && r.weekHours > 0);
+    var diffStr = (st.prevAnnualTeiji > 0 && ok) ? ('前年比 ' + ((r.annualTeiji - st.prevAnnualTeiji) >= 0 ? '+' : '') + (r.annualTeiji - st.prevAnnualTeiji).toLocaleString('ja-JP')) : '前年比：—';
+
+    document.getElementById('existKvWeekHrs').textContent = r.weekHours > 0 ? (r.weekHours + ' 時間 / 週') : '—';
+    document.getElementById('existHeroAnnual').textContent = ok ? AppStore.fmtYen(r.annualTeiji) : '—';
+    document.getElementById('existHeroDiff').textContent = diffStr;
+    document.getElementById('existHeroMonthly').textContent = ok ? ('月給 ' + AppStore.fmtYen(r.monthlyTotal)) : '月給：—';
+    document.getElementById('existKvBaseWage').textContent = bi.baseWage ? AppStore.fmtYen(bi.baseWage) : '—';
+    document.getElementById('existKvRaises').textContent = (bi.teisho !== null && bi.evalRaise !== null) ? ('+' + bi.teisho + ' / ' + (bi.evalRaise >= 0 ? '+' : '') + bi.evalRaise) : '—';
+    document.getElementById('existKvKihon').textContent = ok ? AppStore.fmtYen(r.monthlyKihon) : '—';
+    document.getElementById('existKvYaku').textContent = ok ? AppStore.fmtYen(r.monthlyYaku) : '—';
+    document.getElementById('existKvKasan').textContent = ok ? AppStore.fmtYen(r.monthlyKasan) : '—';
+    document.getElementById('existKvUchi').textContent = ok ? AppStore.fmtYen(r.monthlyUchi) : '—';
+    document.getElementById('existKvAvgWage').textContent = ok ? AppStore.fmtYen(r.avgHourly) : '—';
+    document.getElementById('existKvRiron').textContent = ok ? AppStore.fmtYen(r.annualRiron) : '—';
+  }
+
+  function saveCurrent_(withPdf, goNext) {
+    var curDoc = st.doctorList[st.selectedIdx];
+    if (!curDoc) return;
+    var b = collectBundle_();
+    var rawShift = document.getElementById('existRawShiftText').value.trim();
+    var btnSave = document.getElementById('btnSaveExist'), btnPdf = document.getElementById('btnSaveAndPdfExist');
+    btnSave.disabled = true; btnPdf.disabled = true;
+    if (withPdf) btnPdf.textContent = '⏳ PDF生成中...';
+
+    AppStore.runGas('saveSingleContractRecord', AppStore.getActiveFiscalYear(), {
+      profile: {
+        medNo: curDoc['医籍番号'] || '', jinjerNo: curDoc['jinjer番号'] || '',
+        name: curDoc['医師名'], kana: curDoc['フリガナ'] || '',
+        specialty: curDoc['専門'] || '', birthDate: b.birthDate,
+        gradYear: b.gradYear, hireDate: b.hireDate,
+        mainClinic: document.getElementById('existMainClinic').value
+      },
+      calcInput: {
+        prevBaseWage: b.prevBaseWage, evalRank: b.evalRank,
+        baseWage: b.baseInfo.baseWage, teisho: b.baseInfo.teisho, evalRaise: b.baseInfo.evalRaise,
+        isManager: b.isMgr, workHoliday: st.workHol, workNenmatsu: st.workNen, shinryoTarget: b.shinActive
+      },
+      calcResult: b.result, shiftText: rawShift, shiftBreakText: rawShift,
+      changeReason: document.getElementById('existReason').value.trim() || '既存常勤更新',
+      startDate: (b.startDate || '').replace(/-/g, '/'), status: '保存済'
+    }).then(function(saveRes) {
+      if (withPdf && saveRes && saveRes.rowIndex) {
+        return AppStore.runGas('exportPdfBySheetRow', AppStore.getActiveFiscalYear(), saveRes.rowIndex, {
+          customSuffix: document.getElementById('existPdfSuffix').value.trim()
+        }).then(function(pdfRes) {
+          AppStore.showToast('PDF出力完了（同名上書き済）: ' + pdfRes.fileName);
+          AppStore.renderPdfResultCard('existPdfResultSlot', pdfRes);
+          AppStore.openPdfPreview(pdfRes);
+        });
+      }
+      AppStore.showToast('保存しました（v' + saveRes.version + '）');
+    }).then(function() {
+      return AppStore.refreshAllData();
+    }).then(function() {
+      if (goNext) selectDoctorByIndex_(st.selectedIdx + 1);
+    }).catch(function(e) {
+      AppStore.showToast('エラー: ' + (e.message || e));
+    }).finally(function() {
+      btnSave.disabled = false; btnPdf.disabled = false; btnPdf.textContent = '保存 ＆ PDF出力';
+    });
+  }
+
+  AppStore.onDataReady(function(stObj) { if (stObj.activeMode === 'exist') boot(); });
+  AppStore.onDomReady(boot);
+  return {};
+})();
+</script>

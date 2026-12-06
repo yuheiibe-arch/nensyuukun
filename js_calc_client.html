@@ -1,0 +1,296 @@
+<script>
+/**
+ * ============================================================================
+ * js_calc_client.html : 計算エンジン＆契約シフト整形（動的カレンダー完全連動版）
+ * 設計鉄則            : 1ファイル220行以内 / 年度ハードコード完全排除
+ * ============================================================================
+ */
+var NenshuCalc = (function () {
+  var WEEKDAYS = ['月', '火', '水', '木', '金', '土', '日'];
+  var EVAL_RATES = { S: 1.8, A: 1.45, B: 1.2, C: 0, D: -1.8 };
+  var ADDONS = { night: 3500, wendNight: 500, sat: 4000, sunHol: 4500, peak: 1000, nenmatsu: 3500 };
+  // 診療報酬改定加算の制度適用期間（制度改定時はここを変更するのみ）
+  var SHINRYO_POLICY = { startYmIdx: 2026 * 12 + 5, endYmIdx: 2028 * 12 + 4 };
+
+  function resolveDefaultFy_() {
+    if (typeof AppStore !== 'undefined' && AppStore.getActiveFiscalYear) return AppStore.getActiveFiscalYear();
+    var now = new Date(), m = now.getMonth() + 1, y = now.getFullYear();
+    var curFy = m >= 4 ? y : y - 1;
+    return m >= 10 ? curFy + 1 : curFy;
+  }
+
+  function roundUp10(x) { return Math.ceil((Number(x) || 0) / 10) * 10; }
+  function roundUp10Signed(x) {
+    var n = Number(x) || 0;
+    return !n ? 0 : Math.sign(n) * Math.ceil(Math.abs(n) / 10) * 10;
+  }
+
+  function toMin(tStr) {
+    var m = String(tStr || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  }
+
+  function calcSlotHours(slot) {
+    var s = toMin(slot.start), e = toMin(slot.end);
+    if (s === null || e === null || e <= s) return 0;
+    var mins = e - s;
+    var deduct = slot.deductBreak !== undefined ? !!slot.deductBreak : true;
+    if (deduct) {
+      var bStart = Math.max(s, 780), bEnd = Math.min(e, 900);
+      if (bEnd > bStart) mins -= (bEnd - bStart);
+    }
+    return Math.max(0, Math.round((mins / 60) * 100) / 100);
+  }
+
+  function calcFiscalEndYmd(startYmd) {
+    var m = String(startYmd || '').match(/^(\d{4})[\/\-](\d{1,2})/);
+    if (!m) return (resolveDefaultFy_() + 1) + '-03-31';
+    var y = Number(m[1]), mo = Number(m[2]);
+    return (mo >= 4 ? y + 1 : y) + '-03-31';
+  }
+
+  function toSlashDate(ymd) {
+    var m = String(ymd || '').match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    if (!m) return String(ymd || '').replace(/-/g, '/');
+    return m[1] + '/' + ('0' + m[2]).slice(-2) + '/' + ('0' + m[3]).slice(-2);
+  }
+
+  function calcPrevDaySlash(ymd) {
+    var m = String(ymd || '').match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    if (!m) return '';
+    var dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+    dt.setDate(dt.getDate() - 1);
+    return dt.getFullYear() + '/' + ('0' + (dt.getMonth() + 1)).slice(-2) + '/' + ('0' + dt.getDate()).slice(-2);
+  }
+
+  function calcBaseWage(p) {
+    var fy = Number(p.fiscalYear) || resolveDefaultFy_();
+    var gradYear = Number(p.gradYear) || 0;
+    var evalRank = String(p.evalRank || '').trim().toUpperCase();
+    var prevBase = Number(p.prevBaseWage) || 0;
+    var override = Number(p.baseWageOverride) || 0;
+    var yearsAfterGrad = gradYear > 0 ? (fy - gradYear + 1) : null;
+    var tenureLabel = null, tenureNum = null, isFirstYear = false;
+
+    if (p.hireYearMonth) {
+      var m = String(p.hireYearMonth).match(/^(\d{4})[\/\-](\d{1,2})/);
+      if (m) {
+        var hy = Number(m[1]), hm = Number(m[2]);
+        if (fy - hy === 0) { tenureLabel = '初年度'; isFirstYear = true; }
+        else {
+          var fiscalHireYear = hm <= 3 ? hy - 1 : hy;
+          var c = fy - fiscalHireYear + 1;
+          if (c <= 1) { tenureLabel = '初年度'; isFirstYear = true; }
+          else { tenureLabel = c + '年目'; tenureNum = c; }
+        }
+      }
+    }
+
+    var autoBase = null, teisho = null, evalRaise = null;
+    if (isFirstYear && yearsAfterGrad !== null) {
+      var bump = yearsAfterGrad >= 15 ? 500 : (yearsAfterGrad < 6 ? 0 : (yearsAfterGrad - 5) * 50);
+      autoBase = 7500 + bump;
+    } else if (!isFirstYear && prevBase > 0) {
+      var isCD = (evalRank === 'C' || evalRank === 'D');
+      var t1 = (yearsAfterGrad !== null && yearsAfterGrad > 15) || isCD ? 0 : 50;
+      var t2 = (tenureNum !== null && tenureNum > 10) || isCD ? 0 : 50;
+      teisho = t1 + t2;
+      var ratePct = Object.prototype.hasOwnProperty.call(EVAL_RATES, evalRank) ? EVAL_RATES[evalRank] : 0;
+      evalRaise = roundUp10Signed(prevBase * (ratePct / 100));
+      autoBase = prevBase + teisho + evalRaise;
+    }
+
+    return {
+      baseWage: override > 0 ? override : autoBase,
+      autoBaseWage: autoBase,
+      isOverridden: override > 0,
+      yearsAfterGrad: yearsAfterGrad,
+      tenureLabel: tenureLabel,
+      teisho: teisho,
+      evalRaise: evalRaise
+    };
+  }
+
+  function checkShinryo(o) {
+    var fy = Number(o.fiscalYear) || resolveDefaultFy_();
+    var sm = parseYmIdx(o.startDate || (fy + '-04-01'));
+    var fyEnd = (fy + 1) * 12 + 2;
+    var stopIdx = Infinity, stopReason = '';
+
+    if (o.birthDate) {
+      var bm = String(o.birthDate).match(/^(\d{4})[\/\-](\d{1,2})/);
+      if (bm) {
+        var age40Idx = (Number(bm[1]) + 40) * 12 + (Number(bm[2]) - 1);
+        if (age40Idx < stopIdx) { stopIdx = age40Idx; stopReason = '40歳到達'; }
+      }
+    }
+    if (o.kanriAppointDate) {
+      var km = parseYmIdx(o.kanriAppointDate);
+      if (km < stopIdx) { stopIdx = km; stopReason = '管理医師就任'; }
+    } else if (o.isManager) {
+      stopIdx = -Infinity; stopReason = '管理医師';
+    }
+    if (SHINRYO_POLICY.endYmIdx + 1 < stopIdx) { stopIdx = SHINRYO_POLICY.endYmIdx + 1; stopReason = '制度終了'; }
+
+    var blockedReason = '';
+    if (sm < SHINRYO_POLICY.startYmIdx) blockedReason = '制度開始前のため対象外';
+    else if (sm >= stopIdx) blockedReason = stopReason + 'のため対象外';
+
+    var midChangeYm = (!blockedReason && stopIdx > sm && stopIdx <= fyEnd)
+      ? Math.floor(stopIdx / 12) + '年' + ((stopIdx % 12) + 1) + '月' : '';
+
+    return { eligible: !blockedReason, blockedReason: blockedReason, midChangeYm: midChangeYm, midChangeReason: midChangeYm ? stopReason : '' };
+  }
+
+  function aggregateBands(slots) {
+    var map = {};
+    WEEKDAYS.forEach(function(w) { map[w] = { '9-15': 0, '15-18': 0, '18-21': 0 }; });
+    (slots || []).forEach(function(s) {
+      if (!map[s.day]) return;
+      var sMin = toMin(s.start), eMin = toMin(s.end);
+      if (sMin === null || eMin === null || eMin <= sMin) return;
+      var deduct = s.deductBreak !== undefined ? !!s.deductBreak : true;
+      [['9-15', 540, 900], ['15-18', 900, 1080], ['18-21', 1080, 1260]].forEach(function(fr) {
+        var ovS = Math.max(sMin, fr[1]), ovE = Math.min(eMin, fr[2]);
+        if (ovE <= ovS) return;
+        var mins = ovE - ovS;
+        if (deduct) {
+          var bS = Math.max(ovS, 780), bE = Math.min(ovE, 900);
+          if (bE > bS) mins -= (bE - bS);
+        }
+        if (mins > 0) map[s.day][fr[0]] += mins / 60;
+      });
+    });
+    return map;
+  }
+
+  function slotRate(baseWage, p, dt, b, addons) {
+    var r = baseWage + (p === '通常期' ? addons.peak : 0);
+    if (dt === '土') r += addons.sat;
+    else if (dt === '日祝') r += addons.sunHol;
+    if (b === '18-21') r += (dt === '平日' ? addons.night : addons.wendNight);
+    return r;
+  }
+
+  function calcScenario(cal, baseWage, bandHrs, weekHours, isMgr, wh, wn, shinTarget, addons) {
+    var yearHours = 0, payCore = 0;
+    ['閑散期', '通常期'].forEach(function(p) {
+      WEEKDAYS.forEach(function(w) {
+        var dt = w === '土' ? '土' : (w === '日' ? '日祝' : '平日');
+        var nD = cal.normal[p][w] || 0;
+        var hD = wh ? (cal.holiday[p][w] || 0) : 0;
+        ['9-15', '15-18', '18-21'].forEach(function(b) {
+          var hrs = (bandHrs[w] && bandHrs[w][b]) || 0;
+          if (!hrs) return;
+          if (nD > 0) { yearHours += hrs * nD; payCore += hrs * nD * slotRate(baseWage, p, dt, b, addons); }
+          if (hD > 0) { yearHours += hrs * hD; payCore += hrs * hD * slotRate(baseWage, p, '日祝', b, addons); }
+        });
+      });
+    });
+    if (wn) {
+      WEEKDAYS.forEach(function(w) {
+        var nD = cal.nenmatsu[w] || 0;
+        if (!nD) return;
+        ['9-15', '15-18', '18-21'].forEach(function(b) {
+          var hrs = (bandHrs[w] && bandHrs[w][b]) || 0;
+          if (!hrs) return;
+          yearHours += hrs * nD;
+          payCore += hrs * nD * (baseWage + addons.peak + addons.nenmatsu);
+        });
+      });
+    }
+    var monthlyYaku = isMgr ? Math.min(40, weekHours) * 10000 : 0;
+    var annualYaku = monthlyYaku * 12;
+    var kasanRaw = shinTarget ? payCore * 0.032 : 0;
+    var monthlyKasan = shinTarget ? roundUp10(kasanRaw / 12) : 0;
+    var annualRiron = payCore + annualYaku + kasanRaw;
+    var monthlyKihon = roundUp10((payCore + annualYaku) / 12 - monthlyYaku);
+    var monthlyTotal = monthlyKihon + monthlyYaku + monthlyKasan;
+
+    return {
+      yearHours: Math.round(yearHours * 10) / 10, payCore: payCore,
+      monthlyKihon: monthlyKihon, monthlyUchi: roundUp10((payCore - baseWage * yearHours) / 12),
+      monthlyYaku: monthlyYaku, monthlyKasan: monthlyKasan, monthlyTotal: monthlyTotal,
+      annualTeiji: monthlyTotal * 12, annualRiron: annualRiron,
+      avgHourly: yearHours > 0 ? Math.round(annualRiron / yearHours) : 0
+    };
+  }
+
+  function calculateAll(input) {
+    var fy = Number(input.fiscalYear) || resolveDefaultFy_();
+    var cal = NenshuCalendar.getFiscalCalendar(fy);
+    var baseWage = Number(input.baseWage) || 0;
+    var addons = Object.assign({}, ADDONS, input.addons || {});
+    var bandHrs = aggregateBands(input.shiftSlots);
+    var weekHours = 0;
+    WEEKDAYS.forEach(function(w) { ['9-15', '15-18', '18-21'].forEach(function(b) { weekHours += bandHrs[w][b] || 0; }); });
+    weekHours = Math.round(weekHours * 100) / 100;
+
+    var cur = calcScenario(cal, baseWage, bandHrs, weekHours, !!input.isManager, !!input.workHoliday, !!input.workNenmatsu, !!input.shinryoTarget, addons);
+    return Object.assign({}, cur, {
+      weekHours: weekHours,
+      fourCases: {
+        hol_nen: calcScenario(cal, baseWage, bandHrs, weekHours, !!input.isManager, true, true, !!input.shinryoTarget, addons),
+        noHol_nen: calcScenario(cal, baseWage, bandHrs, weekHours, !!input.isManager, false, true, !!input.shinryoTarget, addons),
+        hol_noNen: calcScenario(cal, baseWage, bandHrs, weekHours, !!input.isManager, true, false, !!input.shinryoTarget, addons),
+        noHol_noNen: calcScenario(cal, baseWage, bandHrs, weekHours, !!input.isManager, false, false, !!input.shinryoTarget, addons)
+      }
+    });
+  }
+
+  function formatShiftTexts(slots, specialty) {
+    var isNaika = String(specialty || '').indexOf('内科') !== -1;
+    var orderMap = { '月': 1, '火': 2, '水': 3, '木': 4, '金': 5, '土': 6, '日': 7 };
+    var valid = (slots || []).filter(function(s) { return s.start && s.end; }).slice().sort(function(a, b) {
+      return ((orderMap[a.day] || 9) - (orderMap[b.day] || 9)) || String(a.start).localeCompare(String(b.start));
+    });
+    var plainLines = [], breakLines = [];
+    valid.forEach(function(s) {
+      var loc = String(s.clinic || '').trim();
+      var prefix = '';
+      if (loc && loc !== '拠点未定') {
+        if (isNaika && loc !== 'MQC' && !/内科$/.test(loc)) loc += '内科';
+        prefix = '【' + loc + '】 ';
+      }
+      var baseLine = prefix + '毎週' + s.day + '曜日：' + s.start + '～' + s.end;
+      plainLines.push(baseLine);
+      var sMin = toMin(s.start), eMin = toMin(s.end);
+      var crossesBreak = (sMin !== null && eMin !== null && sMin < 900 && eMin > 780 && (s.deductBreak !== false));
+      breakLines.push(crossesBreak ? baseLine + ' (休憩13:00～15:00)' : baseLine);
+    });
+    return { plain: plainLines.join('\n'), withBreak: breakLines.join('\n') };
+  }
+
+  function formatContractSchedule(opts) {
+    var startSlash = toSlashDate(opts.startDate);
+    var endSlash = toSlashDate(opts.endDate || calcFiscalEndYmd(opts.startDate));
+    var t1 = formatShiftTexts(opts.slots1 || [], opts.specialty);
+    var holStr = opts.holState === null ? '【要選択】' : (opts.holState ? '勤務あり' : '勤務なし');
+    var nenStr = opts.nenState === null ? '【要選択】' : (opts.nenState ? '勤務あり' : '勤務なし');
+    var footer = '（祝日：' + holStr + '／年末年始：' + nenStr + '）';
+
+    if (!opts.hasMidChange) {
+      if (!t1.plain) return '';
+      return { plain: startSlash + '～' + endSlash + '\n' + t1.plain + '\n\n' + footer, withBreak: startSlash + '～' + endSlash + '\n' + t1.withBreak + '\n\n' + footer };
+    }
+    var p1End = calcPrevDaySlash(opts.midChangeDate) || '', p2Start = toSlashDate(opts.midChangeDate);
+    var t2 = formatShiftTexts(opts.slots2 || [], opts.specialty);
+    if (!t1.plain && !t2.plain) return '';
+    var bP = [], bB = [];
+    if (t1.plain) { bP.push(startSlash + '～' + p1End + '\n' + t1.plain); bB.push(startSlash + '～' + p1End + '\n' + t1.withBreak); }
+    if (t2.plain) { bP.push(p2Start + '～' + endSlash + '\n' + t2.plain); bB.push(p2Start + '～' + endSlash + '\n' + t2.withBreak); }
+    return { plain: bP.join('\n\n') + '\n\n' + footer, withBreak: bB.join('\n\n') + '\n\n' + footer };
+  }
+
+  function parseYmIdx(s) {
+    var m = String(s || '').match(/^(\d{4})[\/\-](\d{1,2})/);
+    return m ? Number(m[1]) * 12 + (Number(m[2]) - 1) : 0;
+  }
+
+  return {
+    WEEKDAYS: WEEKDAYS, calcSlotHours: calcSlotHours, calcFiscalEndYmd: calcFiscalEndYmd,
+    toSlashDate: toSlashDate, calcPrevDaySlash: calcPrevDaySlash, calcBaseWage: calcBaseWage,
+    checkShinryo: checkShinryo, calculateAll: calculateAll, formatShiftTexts: formatShiftTexts, formatContractSchedule: formatContractSchedule
+  };
+})();
+</script>

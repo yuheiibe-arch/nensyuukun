@@ -1,0 +1,348 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_new_modal.html : シフト設定モーダル（土日カラー連動・重複時間明記版）
+ * 設計鉄則               : 1ファイル280行以内 / 09:00-13:00対応・土日曜日ボタン色分け
+ * ============================================================================
+ */
+var ModeNewModal = (function () {
+  var ctx = {
+    slotsRef: null, timeOnly: false, area: '', groups: [], specialty: '小児科',
+    joinDate: '', ignoreParttime: false, editIndex: -1, selectedDay: '月',
+    activePkg: '', currentBusyList: [], onCommit: null, bound: false
+  };
+
+  function bindOnce_() {
+    if (ctx.bound) return;
+    ctx.bound = true;
+    document.getElementById('smCloseBtn').addEventListener('click', close_);
+    document.getElementById('smCancelBtn').addEventListener('click', close_);
+    document.getElementById('shiftModal').addEventListener('click', function(e) { if (e.target.id === 'shiftModal') close_(); });
+
+    document.getElementById('smClinicSearch').addEventListener('input', function() {
+      populateClinicSelect_(document.getElementById('smClinicSelect').value, true);
+      refreshOverlapAndTimes_(ctx.editIndex < 0);
+    });
+    document.getElementById('smClinicSelect').addEventListener('change', function() { refreshOverlapAndTimes_(ctx.editIndex < 0); });
+    document.querySelectorAll('#smPkgGrid .pkg-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() { applyQuickPackage_(btn.dataset.pkg); });
+    });
+    ['smStartSel', 'smEndSel'].forEach(function(id) {
+      document.getElementById(id).addEventListener('change', function() {
+        ctx.activePkg = ''; paintPkgStates_(); validateSelection_();
+      });
+    });
+    document.getElementById('smCommitBtn').addEventListener('click', commitSlot_);
+  }
+
+  function renderModalAreaBar_() {
+    var seg = document.getElementById('smAreaSeg');
+    if (!seg) return;
+    var areas = AppStore.getAreas(ctx.joinDate);
+    seg.innerHTML = areas.map(function(a) {
+      return '<button type="button" class="area-pill-btn ' + (a === ctx.area ? 'is-active' : '') + '" data-sm-area="' + AppStore.escHtml(a) + '" style="padding:3px 11px;font-size:11.5px;">' + AppStore.escHtml(a) + '</button>';
+    }).join('');
+    seg.querySelectorAll('[data-sm-area]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        ctx.area = btn.dataset.smArea; ctx.groups = [];
+        renderModalAreaBar_(); populateClinicSelect_('', false); refreshOverlapAndTimes_(false);
+      });
+    });
+  }
+
+  function populateClinicSelect_(preferClinic, autoPickFirst) {
+    var q = String(document.getElementById('smClinicSearch').value || '').normalize('NFKC').trim().toLowerCase();
+    var cSel = document.getElementById('smClinicSelect');
+    var hitEl = document.getElementById('smClinicHitCount');
+
+    var pool = AppStore.state.clinicsMaster.filter(function(c) {
+      if (!AppStore.isClinicOpenOn(c.base, ctx.joinDate)) return false;
+      if (c.area === '共通') return !q || c.base.toLowerCase().indexOf(q) !== -1;
+      if (ctx.area && c.area !== ctx.area) return false;
+      if (!q && ctx.groups.length > 0 && ctx.groups.indexOf(c.group) === -1) return false;
+      if (q && (c.base + ' ' + (c.group || '')).normalize('NFKC').toLowerCase().indexOf(q) === -1) return false;
+      return true;
+    });
+    if (hitEl) hitEl.textContent = q ? (pool.length + '件ヒット') : '';
+
+    var groups = {};
+    pool.forEach(function(c) { var g = c.group || 'その他'; if (!groups[g]) groups[g] = []; groups[g].push(c); });
+
+    var targetVal = (preferClinic && AppStore.isClinicOpenOn(preferClinic, ctx.joinDate)) ? preferClinic : '';
+    if (autoPickFirst && q && pool.length > 0 && !pool.some(function(c) { return c.base === targetVal; })) targetVal = pool[0].base;
+
+    var html = '<option value="">拠点を選択してください</option>';
+    Object.keys(groups).forEach(function(gName) {
+      html += '<optgroup label="' + AppStore.escHtml(gName) + '">';
+      groups[gName].forEach(function(c) {
+        html += '<option value="' + AppStore.escHtml(c.base) + '" ' + (c.base === targetVal ? 'selected' : '') + '>' + AppStore.escHtml(c.base) + '</option>';
+      });
+      html += '</optgroup>';
+    });
+    cSel.innerHTML = html;
+  }
+
+  function open(opts) {
+    bindOnce_();
+    ctx.slotsRef = opts.slots; ctx.timeOnly = !!opts.timeOnly;
+    ctx.joinDate = opts.joinDate || AppStore.getDefaultDates().startDate;
+    var areas = AppStore.getAreas(ctx.joinDate);
+    ctx.area = (opts.area && areas.indexOf(opts.area) !== -1) ? opts.area : (areas[0] || '関東');
+    ctx.groups = opts.groups || []; ctx.specialty = opts.specialty || '小児科';
+    ctx.ignoreParttime = !!opts.ignoreParttime;
+    ctx.editIndex = opts.editIndex !== undefined ? opts.editIndex : -1;
+    ctx.onCommit = opts.onCommit || null;
+
+    var editing = ctx.editIndex >= 0 ? ctx.slotsRef[ctx.editIndex] : null;
+    ctx.selectedDay = editing ? editing.day : (opts.day || '月');
+    var initialClinic = editing ? (editing.clinic || '') : (opts.defaultClinic || '');
+    if (initialClinic && !AppStore.isClinicOpenOn(initialClinic, ctx.joinDate)) initialClinic = '';
+
+    document.getElementById('smTitle').textContent = ctx.timeOnly
+      ? (editing ? '時間枠の編集（拠点未定）' : '時間のみで追加（拠点未定）')
+      : (editing ? 'シフト編集' : 'シフト追加');
+    document.getElementById('smClinicFieldWrap').style.display = ctx.timeOnly ? 'none' : 'flex';
+    document.getElementById('smClinicSearch').value = '';
+    renderDowButtons_();
+
+    if (!ctx.timeOnly) {
+      if (initialClinic) {
+        var cMeta = AppStore.getClinicMeta(initialClinic);
+        if (cMeta && cMeta.area && cMeta.area !== '共通') {
+          ctx.area = cMeta.area;
+          if (ctx.groups.length > 0 && ctx.groups.indexOf(cMeta.group) === -1) ctx.groups = [];
+        }
+      }
+      renderModalAreaBar_();
+      populateClinicSelect_(initialClinic, false);
+    }
+
+    if (editing) {
+      ctx.activePkg = ''; refreshTimeDropdowns_(editing.start, editing.end); refreshOverlapAndTimes_(false);
+    } else {
+      refreshTimeDropdowns_('09:00', '18:00'); refreshOverlapAndTimes_(true);
+    }
+    document.getElementById('shiftModal').style.display = 'flex';
+  }
+
+  function renderDowButtons_() {
+    var seg = document.getElementById('smDowSeg');
+    seg.innerHTML = NenshuCalc.WEEKDAYS.map(function(w) {
+      return '<button type="button" class="seg-btn ' + (ctx.selectedDay === w ? 'is-active' : '') + '" data-dow="' + w + '" data-mdow="' + w + '">' + w + '</button>';
+    }).join('');
+    seg.querySelectorAll('[data-mdow]').forEach(function(b) {
+      b.addEventListener('click', function() {
+        ctx.selectedDay = b.dataset.mdow; renderDowButtons_(); refreshOverlapAndTimes_(ctx.editIndex < 0);
+      });
+    });
+  }
+
+  function cleanDocName_(note) { return String(note || '').replace(/^(常勤|定期非常勤|非常勤)[:：\s]*/, '').replace(/先生$/, '').trim(); }
+  function toM_(t) { var m = String(t || '').match(/^(\d{2}):(\d{2})$/); return m ? Number(m[1]) * 60 + Number(m[2]) : 0; }
+  function fmtM_(m) { return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + (m % 60)).slice(-2); }
+
+  function findSelfOverlap_(startMin, endMin) {
+    return (ctx.slotsRef || []).find(function(sl, idx) {
+      if (idx === ctx.editIndex || sl.day !== ctx.selectedDay) return false;
+      return Math.max(startMin, toM_(sl.start)) < Math.min(endMin, toM_(sl.end));
+    }) || null;
+  }
+
+  function analyzeOverlapDetails_(startMin, endMin) {
+    var byDoc = {}, docOrder = [];
+    (ctx.currentBusyList || []).forEach(function(b) {
+      var ovS = Math.max(startMin, b.startH * 60), ovE = Math.min(endMin, b.endH * 60);
+      if (ovS >= ovE) return;
+      var nm = cleanDocName_(b.note) || '他医師';
+      if (!byDoc[nm]) { byDoc[nm] = []; docOrder.push(nm); }
+      byDoc[nm].push([ovS, ovE]);
+    });
+    if (!docOrder.length) return null;
+
+    var mergedByDoc = {}, minS = Infinity, maxE = -Infinity;
+    docOrder.forEach(function(nm) {
+      var segs = byDoc[nm].sort(function(a, b) { return a[0] - b[0]; });
+      var merged = [segs[0].slice()];
+      for (var i = 1; i < segs.length; i++) {
+        var last = merged[merged.length - 1], cur = segs[i];
+        if (cur[0] <= last[1] || (last[1] === 780 && cur[0] === 900)) last[1] = Math.max(last[1], cur[1]);
+        else merged.push(cur.slice());
+      }
+      mergedByDoc[nm] = merged;
+      merged.forEach(function(sg) { if (sg[0] < minS) minS = sg[0]; if (sg[1] > maxE) maxE = sg[1]; });
+    });
+
+    var shinNum = docOrder.length + 1;
+    var shortRange = fmtM_(minS) + '-' + fmtM_(maxE);
+    var shortDoc = docOrder.length === 1 ? (docOrder[0] + '先生') : (docOrder[0] + '先生ほか');
+    var detailParts = docOrder.map(function(nm) {
+      var rStr = mergedByDoc[nm].map(function(sg) { return fmtM_(sg[0]) + '-' + fmtM_(sg[1]); }).join('・');
+      return rStr + 'が' + nm + '先生';
+    });
+    return {
+      shinNum: shinNum,
+      shortText: shortRange + 'が' + shortDoc + 'と' + shinNum + '診',
+      fullText: detailParts.join('、') + 'と' + shinNum + '診になります（このまま追加可能）'
+    };
+  }
+
+  function refreshOverlapAndTimes_(autoPickBestFree) {
+    var box = document.getElementById('smBusyInfo');
+    var clinic = ctx.timeOnly ? '' : document.getElementById('smClinicSelect').value;
+    ctx.currentBusyList = [];
+
+    if (ctx.timeOnly || !clinic) {
+      box.style.display = 'none';
+    } else {
+      var vac = AppStore.getVacancyInfo(clinic, ctx.selectedDay, ctx.joinDate, ctx.ignoreParttime, [], ctx.specialty);
+      ctx.currentBusyList = vac.busyList || [];
+      box.style.display = 'block';
+      if (!ctx.currentBusyList.length) {
+        box.className = 'sm-busy-box is-free';
+        box.textContent = '✨ 既存シフトなし（全時間帯 1診として登録可能）';
+      } else {
+        box.className = 'sm-busy-box has-docs';
+        box.textContent = '📋 この曜日の既存シフト（重なる時間帯は2診体制になります）:\n' + ctx.currentBusyList.map(function(b) {
+          return '・' + ('0' + b.startH).slice(-2) + ':00-' + ('0' + b.endH).slice(-2) + ':00  ' + b.note + '先生';
+        }).join('\n');
+      }
+    }
+
+    refreshTimeDropdowns_();
+
+    if (autoPickBestFree) {
+      var closeH = (!ctx.timeOnly && clinic) ? (AppStore.getClinicMeta(clinic).closeHour || 21) : 21;
+      var cands = [
+        { k: 'full', s: 540, e: closeH * 60 }, { k: 'ampm', s: 540, e: 1080 },
+        { k: 'pmnt', s: 900, e: closeH * 60 }, { k: 'am', s: 540, e: 780 },
+        { k: 'pm', s: 900, e: 1080 }, { k: 'nt', s: 1080, e: closeH * 60 }
+      ];
+      var best = cands.find(function(c) { return !findSelfOverlap_(c.s, c.e) && (!clinic || !analyzeOverlapDetails_(c.s, c.e)); })
+              || cands.find(function(c) { return !findSelfOverlap_(c.s, c.e); });
+      if (best) { applyQuickPackage_(best.k); return; }
+    }
+    paintPkgStates_();
+    validateSelection_();
+  }
+
+  function refreshTimeDropdowns_(preferStart, preferEnd) {
+    var clinic = ctx.timeOnly ? '' : document.getElementById('smClinicSelect').value;
+    var closeH = (!ctx.timeOnly && clinic) ? (AppStore.getClinicMeta(clinic).closeHour || 21) : 21;
+    var sSel = document.getElementById('smStartSel'), eSel = document.getElementById('smEndSel');
+    var curS = preferStart || sSel.value || '09:00', curE = preferEnd || eSel.value || '18:00';
+    var allTimes = [];
+    for (var h = 9; h <= closeH; h++) {
+      var hh = ('0' + h).slice(-2);
+      allTimes.push(hh + ':00');
+      if (h < closeH) allTimes.push(hh + ':30');
+    }
+    var startOpts = allTimes.slice(0, -1).filter(function(t) { return t !== '13:00' && t !== '13:30' && t !== '14:00' && t !== '14:30'; });
+    var endOpts = allTimes.slice(1).filter(function(t) { return t !== '13:30' && t !== '14:00' && t !== '14:30'; });
+
+    if (startOpts.indexOf(curS) === -1) curS = '09:00';
+    if (endOpts.indexOf(curE) === -1) curE = (toM_(curS) < 780) ? '13:00' : (closeH + ':00');
+
+    sSel.innerHTML = startOpts.map(function(t) { return '<option value="' + t + '" ' + (t === curS ? 'selected' : '') + '>' + t + '</option>'; }).join('');
+    eSel.innerHTML = endOpts.map(function(t) { return '<option value="' + t + '" ' + (t === curE ? 'selected' : '') + '>' + t + '</option>'; }).join('');
+  }
+
+  function paintPkgStates_() {
+    var clinic = ctx.timeOnly ? '' : document.getElementById('smClinicSelect').value;
+    var closeH = (!ctx.timeOnly && clinic) ? (AppStore.getClinicMeta(clinic).closeHour || 21) : 21;
+    var defs = {
+      am:   { title: '午前', sub: '09:00–13:00 (4h)', s: 540, e: 780 },
+      pm:   { title: '午後', sub: '15:00–18:00 (3h)', s: 900, e: 1080 },
+      nt:   { title: '夜間', sub: '18:00–' + closeH + ':00 (' + (closeH - 18) + 'h)', s: 1080, e: closeH * 60 },
+      ampm: { title: '午前＋午後', sub: '09:00–18:00 (7h)', s: 540, e: 1080 },
+      pmnt: { title: '午後＋夜間', sub: '15:00–' + closeH + ':00 (' + (closeH - 15) + 'h)', s: 900, e: closeH * 60 },
+      full: { title: '終日', sub: '09:00–' + closeH + ':00 (' + (closeH - 9 - 2) + 'h)', s: 540, e: closeH * 60 }
+    };
+
+    document.querySelectorAll('#smPkgGrid .pkg-btn').forEach(function(btn) {
+      var key = btn.dataset.pkg, d = defs[key];
+      if (!d) return;
+      var selfHit = findSelfOverlap_(d.s, d.e);
+      var ov = (!selfHit && !ctx.timeOnly && clinic) ? analyzeOverlapDetails_(d.s, d.e) : null;
+      var noteHtml = selfHit
+        ? '<em class="pkg-sub-self" style="font-style:normal;">⛔ 登録済(' + AppStore.escHtml(selfHit.start + '-' + selfHit.end) + ')と重複</em>'
+        : (ov ? '<em class="pkg-sub-warn" style="font-style:normal;">⚠️ ' + AppStore.escHtml(ov.shortText) + '</em>' : '');
+
+      btn.innerHTML = d.title + '<span>' + d.sub + '</span>' + noteHtml;
+      btn.classList.toggle('has-self-overlap', !!selfHit);
+      btn.classList.toggle('has-overlap', !!ov);
+      btn.classList.toggle('is-active', key === ctx.activePkg);
+    });
+  }
+
+  function applyQuickPackage_(pkg) {
+    var clinic = ctx.timeOnly ? '' : document.getElementById('smClinicSelect').value;
+    var closeStr = ((!ctx.timeOnly && clinic) ? (AppStore.getClinicMeta(clinic).closeHour || 21) : 21) + ':00';
+    var map = { am: ['09:00', '13:00'], pm: ['15:00', '18:00'], nt: ['18:00', closeStr], ampm: ['09:00', '18:00'], pmnt: ['15:00', closeStr], full: ['09:00', closeStr] };
+    if (!map[pkg]) return;
+    ctx.activePkg = pkg;
+    refreshTimeDropdowns_(map[pkg][0], map[pkg][1]);
+    paintPkgStates_();
+    validateSelection_();
+  }
+
+  function validateSelection_() {
+    var clinic = ctx.timeOnly ? '' : document.getElementById('smClinicSelect').value;
+    var s = document.getElementById('smStartSel').value, e = document.getElementById('smEndSel').value;
+    var errEl = document.getElementById('smErrorMsg'), warnEl = document.getElementById('smWarnMsg');
+    var commitBtn = document.getElementById('smCommitBtn');
+    var hrs = NenshuCalc.calcSlotHours({ start: s, end: e, deductBreak: true });
+    document.getElementById('smHoursBadge').textContent = hrs + 'h';
+    warnEl.style.display = 'none';
+    commitBtn.disabled = false;
+
+    var errMsg = '';
+    if (!ctx.timeOnly && !clinic) {
+      errMsg = '拠点を選択してください';
+    } else if (!ctx.timeOnly && clinic && !AppStore.isClinicOpenOn(clinic, ctx.joinDate)) {
+      errMsg = '対象期間の開始日時点で未開院の拠点は選択できません';
+    } else if (!s || !e || toM_(s) >= toM_(e) || hrs <= 0) {
+      errMsg = '終了時刻は開始時刻より後にしてください';
+    } else {
+      var selfHit = findSelfOverlap_(toM_(s), toM_(e));
+      if (selfHit) {
+        errMsg = ctx.selectedDay + '曜日の登録済シフト（' + (selfHit.clinic || '未定') + ' ' + selfHit.start + '-' + selfHit.end + '）と重複しています';
+      }
+    }
+
+    errEl.textContent = errMsg;
+    commitBtn.classList.toggle('is-invalid', !!errMsg);
+
+    if (!errMsg && !ctx.timeOnly && clinic) {
+      var ov = analyzeOverlapDetails_(toM_(s), toM_(e));
+      if (ov) {
+        warnEl.style.display = 'block';
+        warnEl.textContent = '⚠️ ' + ov.fullText;
+      }
+    }
+    return errMsg;
+  }
+
+  function commitSlot_() {
+    var errMsg = validateSelection_();
+    if (errMsg) {
+      AppStore.showToast(errMsg);
+      return;
+    }
+    var slotObj = {
+      day: ctx.selectedDay, clinic: ctx.timeOnly ? '' : document.getElementById('smClinicSelect').value,
+      start: document.getElementById('smStartSel').value, end: document.getElementById('smEndSel').value, deductBreak: true
+    };
+    if (ctx.editIndex >= 0) ctx.slotsRef[ctx.editIndex] = slotObj;
+    else ctx.slotsRef.push(slotObj);
+
+    var order = { '月': 1, '火': 2, '水': 3, '木': 4, '金': 5, '土': 6, '日': 7 };
+    ctx.slotsRef.sort(function(a, b) { return (order[a.day] - order[b.day]) || String(a.start).localeCompare(String(b.start)); });
+    close_();
+    if (ctx.onCommit) ctx.onCommit(slotObj);
+  }
+
+  function close_() { document.getElementById('shiftModal').style.display = 'none'; }
+
+  return { open: open };
+})();
+</script>

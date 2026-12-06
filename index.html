@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>年収くん</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap">
+  <?!= include('css_theme'); ?>
+  <script>
+    window.addEventListener('error', function(e) {
+      var b = document.getElementById('globalJsErrBar');
+      if (b) {
+        b.style.display = 'block';
+        b.textContent = 'スクリプトエラー検知: ' + e.message + ' (行:' + e.lineno + ')';
+      }
+    });
+    function invokeEntryCard(type) {
+      if (typeof window.startNewEntry === 'function') {
+        window.startNewEntry(type);
+      } else {
+        var b = document.getElementById('globalJsErrBar');
+        if (b) {
+          b.style.display = 'block';
+          b.textContent = '初期化モジュールが未読込です。HTMLファイル名またはデプロイ更新をご確認ください。';
+        }
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="globalJsErrBar" style="display:none;background:#DC2626;color:#FFF;padding:8px 16px;font-size:12px;font-weight:700;"></div>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="logo-dot"></span>
+        <span class="topbar-title">年収くん</span>
+        <span id="fyBadge" class="topbar-fy">同期中...</span>
+      </div>
+
+      <nav class="topbar-nav" role="tablist">
+        <button type="button" class="mode-tab is-active" data-mode="new" role="tab" aria-selected="true">新規・常勤転換</button>
+        <button type="button" class="mode-tab" data-mode="exist" role="tab" aria-selected="false">既存常勤</button>
+        <button type="button" class="mode-tab" data-mode="bulk" role="tab" aria-selected="false">一括計算</button>
+      </nav>
+
+      <div class="topbar-right">
+        <button type="button" class="topbar-btn" id="btnReloadMaster">↻ 同期</button>
+      </div>
+    </header>
+
+    <main id="appMain" class="app-main">
+      <!-- ① 新規・常勤転換 -->
+      <section id="view-new" class="mode-view is-active">
+        <div id="newEntryGate" class="entry-gate-wrap">
+          <div class="entry-gate-header">
+            <h1 class="entry-gate-title">対象医師の区分を選択してください</h1>
+            <p class="entry-gate-sub">新規採用（外部候補者）か、既存医師からの常勤転換かを選択して開始します</p>
+          </div>
+          <div class="entry-cards">
+            <button type="button" class="entry-card" data-entry="fresh" onclick="invokeEntryCard('fresh')">
+              <span class="entry-tag">NEW HIRE</span>
+              <span class="entry-card-title">新規採用（外部候補者）</span>
+              <span class="entry-card-desc">医師マスタ未登録の候補者向け。生年月日・免許取得年から基本時給を算出し、「空き枠検索」または「時間のみのシミュレーション」で試算します。</span>
+              <span class="entry-card-cta">新規採用で開始 →</span>
+            </button>
+
+            <button type="button" class="entry-card" data-entry="convert" onclick="invokeEntryCard('convert')">
+              <span class="entry-tag entry-tag-dark">CONVERSION</span>
+              <span class="entry-card-title">既存医師からの常勤転換</span>
+              <span class="entry-card-desc">在籍中の非常勤医師等を医師マスタから検索して姓名・生年月日等を自動反映。空き枠検索または自由シフトで常勤転換時の年収を試算します。</span>
+              <span class="entry-card-cta">常勤転換で開始 →</span>
+            </button>
+          </div>
+        </div>
+        <div id="newWorkspaceHost" style="display:none;"></div>
+      </section>
+
+      <!-- ② 既存常勤 -->
+      <section id="view-exist" class="mode-view"></section>
+
+      <!-- ③ 一括計算 -->
+      <section id="view-bulk" class="mode-view"></section>
+    </main>
+  </div>
+
+  <!-- 共通：クイックシフト設定モーダル（エリア切替・拠点検索・2診警告対応） -->
+  <div class="modal-backdrop" id="shiftModal" style="display:none;">
+    <div class="modal-panel">
+      <div class="modal-head">
+        <h3 class="modal-title" id="smTitle">シフト設定</h3>
+        <button type="button" class="icon-close" id="smCloseBtn">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>曜日</label>
+          <div class="dow-seg" id="smDowSeg"></div>
+        </div>
+
+        <div class="field" id="smClinicFieldWrap" style="margin-top:12px;">
+          <label>
+            <span>エリア・拠点選択</span>
+            <span id="smClinicHitCount" style="font-size:10.5px;color:var(--ink-400);font-weight:500;"></span>
+          </label>
+          <div id="smAreaSeg" class="area-switch-row" style="margin-bottom:4px;"></div>
+          <div class="sm-clinic-picker">
+            <input type="text" id="smClinicSearch" placeholder="🔍 拠点名・都道府県で絞り込み..." autocomplete="off">
+            <select id="smClinicSelect"></select>
+          </div>
+        </div>
+
+        <div id="smBusyInfo" class="sm-busy-box" style="display:none;"></div>
+
+        <div class="field" style="margin-top:12px;">
+          <label>
+            <span>クイック時間選択</span>
+            <span style="font-size:10.5px;font-weight:600;color:var(--ink-400);">白＝1診空き ／ 橙＝既存医師あり(2診)</span>
+          </label>
+          <div class="pkg-grid" id="smPkgGrid">
+            <button type="button" class="pkg-btn" data-pkg="am">午前<span>09:00–13:00 (4h)</span></button>
+            <button type="button" class="pkg-btn" data-pkg="pm">午後<span>15:00–18:00 (3h)</span></button>
+            <button type="button" class="pkg-btn" data-pkg="nt" id="smPkgNt">夜間<span>18:00–21:00 (3h)</span></button>
+            <button type="button" class="pkg-btn" data-pkg="ampm">午前＋午後<span>09:00–18:00 (7h)</span></button>
+            <button type="button" class="pkg-btn" data-pkg="pmnt" id="smPkgPmNt">午後＋夜間<span>15:00–21:00 (6h)</span></button>
+            <button type="button" class="pkg-btn" data-pkg="full" id="smPkgFull">終日<span>09:00–21:00 (10h)</span></button>
+          </div>
+        </div>
+
+        <div class="sm-custom-bar">
+          <span style="font-size:11.5px;font-weight:700;color:var(--ink-500);">時間調整</span>
+          <select id="smStartSel"></select>
+          <span>〜</span>
+          <select id="smEndSel"></select>
+          <span class="sm-hours-badge num" id="smHoursBadge">0h</span>
+        </div>
+        <div class="sm-warn" id="smWarnMsg" style="display:none;"></div>
+        <div class="sm-err" id="smErrorMsg"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-ghost" id="smCancelBtn">キャンセル</button>
+        <button type="button" class="btn-primary" id="smCommitBtn">反映する</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 共通：PDFアプリ内プレビューモーダル -->
+  <div class="modal-backdrop" id="pdfPreviewModal" style="display:none;">
+    <div class="pdf-modal-panel">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <span style="background:#10B981;color:#FFF;font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:4px;white-space:nowrap;">PDF出力完了（上書き済）</span>
+          <h3 class="modal-title" id="pdfModalTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">年収計算書.pdf</h3>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+          <a id="pdfModalFolderLink" href="#" target="_blank" rel="noopener" class="topbar-btn" style="text-decoration:none;display:none;">📁 保存先フォルダ</a>
+          <a id="pdfModalExternalLink" href="#" target="_blank" rel="noopener" class="topbar-btn" style="text-decoration:none;background:#2563EB;border-color:#2563EB;">↗ 別タブでPDFを開く</a>
+          <button type="button" class="icon-close" id="pdfModalCloseBtn" title="閉じる">✕</button>
+        </div>
+      </div>
+      <div class="pdf-frame-wrap">
+        <iframe id="pdfPreviewFrame" class="pdf-preview-iframe" src="about:blank" allow="autoplay"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastArea" class="toast-area" aria-live="polite"></div>
+
+  <?!= include('js_calc_calendar'); ?>
+  <?!= include('js_calc_client'); ?>
+  <?!= include('js_clinic_helper'); ?>
+  <?!= include('js_api_store'); ?>
+  <?!= include('js_mode_new_view'); ?>
+  <?!= include('js_mode_new_modal'); ?>
+  <?!= include('js_mode_new_shift'); ?>
+  <?!= include('js_mode_new_calc'); ?>
+  <?!= include('js_mode_new_events'); ?>
+  <?!= include('js_mode_new_main'); ?>
+  <?!= include('js_mode_exist_view'); ?>
+  <?!= include('js_mode_exist_main'); ?>
+  <?!= include('js_mode_bulk_view'); ?>
+  <?!= include('js_mode_bulk_main'); ?>
+</body>
+</html>

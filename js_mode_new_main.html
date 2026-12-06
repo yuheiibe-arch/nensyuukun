@@ -1,0 +1,309 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_new_main.html : ① 新規・常勤転換モード 状態保持（配列参照維持・確定シフト完全同期版）
+ * 設計鉄則              : 1ファイル200行以内 / slots配列は常に破壊的更新(splice)で参照を切らない
+ * ============================================================================
+ */
+var ModeNew = (function () {
+  var uiState = {
+    entryType: null,
+    shiftBuildMode: 'vacancy',
+    activeVacancyDow: '月',
+    clinicQuery: '',
+    ignoreParttime: false,
+    ageUnlocked: false,
+    minHoursUnlocked: false,
+    hasMidChange: false,
+    midChangeDate: '',
+    activePeriodIdx: 1,
+    calcTargetIdx: 1,
+    manualMemoEdited: false,
+    endDateManuallyEdited: false,
+    searchTimer: null,
+    area: '',
+    groups: [],
+    profile: {},
+    calcOpt: {},
+    slots1: [],
+    slots2: []
+  };
+
+  function getActiveRefDate_() {
+    return (uiState.hasMidChange && uiState.activePeriodIdx === 2) ? uiState.midChangeDate : uiState.profile.hireDate;
+  }
+
+  function getMainClinicRefDate_() {
+    if (uiState.hasMidChange && uiState.midChangeDate && uiState.midChangeDate > uiState.profile.hireDate) {
+      return uiState.midChangeDate;
+    }
+    return uiState.profile.hireDate;
+  }
+
+  /** 配列の参照(ポインタ)を絶対に切り離さず、同一配列内で未開院拠点のみを除外する */
+  function purgeUnopenedSlotsInPlace_() {
+    if (!AppStore.state.clinicsMaster.length) return;
+    var removed = [];
+    var cleanInPlace = function(arr, refD) {
+      for (var i = arr.length - 1; i >= 0; i--) {
+        var cName = arr[i].clinic;
+        if (cName && cName !== '拠点未定' && !AppStore.isClinicOpenOn(cName, refD)) {
+          if (removed.indexOf(cName) === -1) removed.push(cName);
+          arr.splice(i, 1);
+        }
+      }
+    };
+    cleanInPlace(uiState.slots1, uiState.profile.hireDate);
+    if (uiState.hasMidChange) cleanInPlace(uiState.slots2, uiState.midChangeDate);
+
+    var mainRef = getMainClinicRefDate_();
+    if (uiState.profile.mainClinic && !AppStore.isClinicOpenOn(uiState.profile.mainClinic, mainRef)) {
+      uiState.profile.mainClinic = '';
+      var mcEl = document.getElementById('newMainClinic');
+      if (mcEl) mcEl.value = '';
+    }
+    if (removed.length > 0) {
+      AppStore.showToast('開始日時点で開院前のため除外しました: ' + removed.join('・'));
+    }
+  }
+
+  function ensureAreaAndGroups_() {
+    var refD = getActiveRefDate_();
+    var areas = AppStore.getAreas(refD);
+    if (!areas.length) return;
+    if (!uiState.area || areas.indexOf(uiState.area) === -1) {
+      uiState.area = areas[0];
+      uiState.groups = AppStore.getGroupsByArea(uiState.area, refD);
+    } else {
+      var availGroups = AppStore.getGroupsByArea(uiState.area, refD);
+      var kept = uiState.groups.filter(function(g) { return availGroups.indexOf(g) !== -1; });
+      uiState.groups = kept.length > 0 ? kept : availGroups;
+    }
+  }
+
+  function switchAreaTo_(targetArea) {
+    var refD = getActiveRefDate_();
+    uiState.area = targetArea;
+    uiState.groups = AppStore.getGroupsByArea(targetArea, refD);
+    if (uiState.profile.mainClinic) {
+      var m = AppStore.getClinicMeta(uiState.profile.mainClinic);
+      if (m && m.area && m.area !== '共通' && m.area !== targetArea) uiState.profile.mainClinic = '';
+    }
+    renderDynamicAreaAndGroupControls_();
+    syncToolbarVisibility_();
+    ModeNewView.refreshMainClinicDropdown(uiState.area, uiState.groups, uiState.profile.mainClinic, getMainClinicRefDate_());
+    refreshShiftBoard_();
+  }
+
+  function renderDynamicAreaAndGroupControls_() {
+    var refD = getActiveRefDate_();
+    ensureAreaAndGroups_();
+    ModeNewView.renderAreaButtons(uiState.area, refD, function(selectedArea) { switchAreaTo_(selectedArea); });
+    ModeNewView.renderGroupPills(uiState.area, uiState.groups, refD, function(checkedGroups) {
+      uiState.groups = checkedGroups;
+      ModeNewView.refreshMainClinicDropdown(uiState.area, uiState.groups, uiState.profile.mainClinic, getMainClinicRefDate_());
+      refreshShiftBoard_();
+    });
+  }
+
+  function resetConditionsOnlyState_() {
+    var dt = AppStore.getDefaultDates();
+    uiState.clinicQuery = '';
+    uiState.minHoursUnlocked = false;
+    uiState.hasMidChange = false;
+    uiState.midChangeDate = dt.midDate;
+    uiState.activePeriodIdx = 1;
+    uiState.calcTargetIdx = 1;
+    uiState.manualMemoEdited = false;
+    uiState.endDateManuallyEdited = false;
+    uiState.slots1.length = 0;
+    uiState.slots2.length = 0;
+    uiState.profile.hireDate = dt.startDate;
+    uiState.profile.endDate = dt.endDate;
+    uiState.profile.mainClinic = '';
+    uiState.calcOpt = { isManager: false, holState: null, nenState: null, shinryoManual: null, baseWageOverride: '' };
+  }
+
+  function resetAllState_() {
+    var bb = ModeNewView.getBirthBounds(false);
+    var dt = AppStore.getDefaultDates();
+    uiState.ageUnlocked = false;
+    uiState.profile = {
+      medNo: '', jinjerNo: '', lastName: '', firstName: '', name: '',
+      kanaLast: '', kanaFirst: '', kana: '', specialty: '小児科',
+      birthDate: bb.defaultDate, gradYear: '', hireDate: dt.startDate,
+      endDate: dt.endDate, mainClinic: '', kanriAppointDate: ''
+    };
+    resetConditionsOnlyState_();
+  }
+
+  function getActiveSlots_() {
+    return (uiState.hasMidChange && uiState.activePeriodIdx === 2) ? uiState.slots2 : uiState.slots1;
+  }
+
+  function recalc_() {
+    purgeUnopenedSlotsInPlace_();
+    syncPeriodTabsUI_();
+    ModeNewCalc.paintAll(uiState, getActiveSlots_());
+  }
+
+  function syncPeriodTabsUI_() {
+    document.getElementById('newMidChangePanel').style.display = uiState.hasMidChange ? 'block' : 'none';
+    document.getElementById('newCalcTargetBar').style.display = uiState.hasMidChange ? 'flex' : 'none';
+    document.getElementById('btnToggleMidChange').textContent = uiState.hasMidChange ? '✕ 期中変更を解除' : '＋ 期中変更（2期間）を設定';
+    if (!uiState.hasMidChange) return;
+
+    var s1 = NenshuCalc.toSlashDate(uiState.profile.hireDate).slice(5);
+    var e1 = NenshuCalc.calcPrevDaySlash(uiState.midChangeDate).slice(5);
+    var s2 = NenshuCalc.toSlashDate(uiState.midChangeDate).slice(5);
+    var e2 = NenshuCalc.toSlashDate(uiState.profile.endDate).slice(5);
+    var t1 = document.getElementById('tabPeriod1'), t2 = document.getElementById('tabPeriod2');
+    t1.textContent = '① 前半 (' + s1 + '～' + e1 + ') ｜ ' + ModeNewCalc.sumWeekHrs(uiState.slots1) + 'h';
+    t2.textContent = '② 後半 (' + s2 + '～' + e2 + ') ｜ ' + ModeNewCalc.sumWeekHrs(uiState.slots2) + 'h';
+    t1.classList.toggle('is-active', uiState.activePeriodIdx === 1);
+    t2.classList.toggle('is-active', uiState.activePeriodIdx === 2);
+  }
+
+  function syncToolbarVisibility_() {
+    var isTimeOnly = uiState.shiftBuildMode === 'timeonly';
+    var isVacancy = uiState.shiftBuildMode === 'vacancy';
+    document.getElementById('newFilterToolbar').style.display = isTimeOnly ? 'none' : 'block';
+    document.getElementById('newGroupBar').style.display = isTimeOnly ? 'none' : 'flex';
+    document.getElementById('newVacancyOptRow').style.display = isVacancy ? 'block' : 'none';
+    document.querySelector('#view-new .clinic-quick-bar').style.display = isVacancy ? 'flex' : 'none';
+  }
+
+  function refreshShiftBoard_() {
+    if (!uiState.entryType) return;
+    purgeUnopenedSlotsInPlace_();
+    renderDynamicAreaAndGroupControls_();
+    ModeNewView.refreshMainClinicDropdown(uiState.area, uiState.groups, uiState.profile.mainClinic, getMainClinicRefDate_());
+
+    var ctx = {
+      shiftBuildMode: uiState.shiftBuildMode, activeVacancyDow: uiState.activeVacancyDow,
+      clinicQuery: uiState.clinicQuery, ignoreParttime: uiState.ignoreParttime,
+      area: uiState.area, groups: uiState.groups, specialty: uiState.profile.specialty,
+      joinDate: getActiveRefDate_(),
+      defaultClinic: uiState.profile.mainClinic,
+      onSwitchVacancyDow: function(dow) { uiState.activeVacancyDow = dow; refreshShiftBoard_(); }
+    };
+    ModeNewShift.renderBoard('newShiftList', getActiveSlots_(), ctx, function(addedSlot) {
+      // ボード上で枠を追加・編集・削除した際は確定シフト欄へ必ず最新拠点を自動反映させる
+      uiState.manualMemoEdited = false;
+      var resetMemoBtn = document.getElementById('btnResetShiftMemo');
+      if (resetMemoBtn) resetMemoBtn.style.display = 'none';
+
+      if (addedSlot && addedSlot.clinic && !uiState.profile.mainClinic) {
+        var addedMeta = AppStore.getClinicMeta(addedSlot.clinic);
+        if (addedMeta && addedMeta.area && addedMeta.area !== '共通' && addedMeta.area !== uiState.area) {
+          switchAreaTo_(addedMeta.area);
+        }
+        uiState.profile.mainClinic = addedSlot.clinic;
+      }
+      refreshShiftBoard_();
+      recalc_();
+    });
+  }
+
+  function syncCalcTargetBtns_() {
+    document.querySelectorAll('#newCalcTargetBar [data-ctarget]').forEach(function(b) {
+      b.classList.toggle('is-active', Number(b.dataset.ctarget) === uiState.calcTargetIdx);
+    });
+  }
+
+  function applySelectedCandidate_(d) {
+    uiState.profile.lastName = d.lastName || ''; uiState.profile.firstName = d.firstName || ''; uiState.profile.name = d.name || '';
+    uiState.profile.kanaLast = d.kanaLast || ''; uiState.profile.kanaFirst = d.kanaFirst || ''; uiState.profile.kana = d.kana || '';
+    uiState.profile.medNo = d.medNo || '';
+    if (d.birthDate) uiState.profile.birthDate = String(d.birthDate).replace(/\//g, '-').slice(0, 10);
+    if (d.gradYear) uiState.profile.gradYear = String(d.gradYear);
+    uiState.profile.specialty = (String(d.deptRaw || '').indexOf('内科') !== -1 && String(d.deptRaw || '').indexOf('小児') === -1) ? '内科' : '小児科';
+
+    if (d.mainClinic && AppStore.isClinicOpenOn(d.mainClinic, getMainClinicRefDate_())) {
+      var meta = AppStore.getClinicMeta(d.mainClinic);
+      if (meta && meta.area && meta.area !== '共通') {
+        uiState.area = meta.area;
+        uiState.groups = AppStore.getGroupsByArea(meta.area, getActiveRefDate_());
+        uiState.profile.mainClinic = meta.base;
+      }
+    }
+
+    document.getElementById('newCandidateBox').innerHTML = '';
+    document.getElementById('newSearchWrap').style.display = 'none';
+    document.getElementById('newSelectedDocTitle').textContent = d.name + (d.kana ? '（' + d.kana + '）' : '');
+    document.getElementById('newSelectedDocBar').style.display = 'flex';
+
+    ModeNewView.writeForm(uiState.profile, uiState.calcOpt);
+    refreshShiftBoard_(); recalc_();
+  }
+
+  function clearConditionsOnly_() {
+    if (!window.confirm('契約条件をクリアしますか？')) return;
+    ModeNewView.readForm(uiState.profile, uiState.calcOpt);
+    resetConditionsOnlyState_();
+
+    var minBtn = document.getElementById('btnUnlockMinHours');
+    minBtn.classList.remove('is-unlocked');
+    minBtn.textContent = '24h下限解除 (20h〜)';
+    document.getElementById('newClinicQuickQuery').value = '';
+    document.getElementById('btnClearClinicQuery').style.display = 'none';
+    document.getElementById('btnResetShiftMemo').style.display = 'none';
+    document.getElementById('newMidChangeDate').value = uiState.midChangeDate;
+    document.getElementById('newPdfSuffix').value = '';
+    document.getElementById('newPdfResultSlot').style.display = 'none';
+
+    ModeNewView.writeForm(uiState.profile, uiState.calcOpt);
+    syncCalcTargetBtns_(); refreshShiftBoard_(); recalc_();
+    AppStore.showToast('契約条件をクリアしました');
+  }
+
+  function startNewEntry(type) {
+    uiState.entryType = type;
+    uiState.shiftBuildMode = 'vacancy';
+    resetAllState_();
+    ensureAreaAndGroups_();
+
+    document.getElementById('newEntryGate').style.display = 'none';
+    var host = document.getElementById('newWorkspaceHost');
+    host.style.display = 'block';
+
+    ModeNewView.renderWorkspace(host, type);
+    ModeNewView.writeForm(uiState.profile, uiState.calcOpt);
+    document.getElementById('newMidChangeDate').value = uiState.midChangeDate;
+
+    ModeNewEvents.bind(uiState, {
+      backToGate: function() {
+        uiState.entryType = null;
+        document.getElementById('newWorkspaceHost').style.display = 'none';
+        document.getElementById('newEntryGate').style.display = 'block';
+      },
+      clearConditionsOnly: clearConditionsOnly_,
+      clearAllInputs: function() {
+        if (!window.confirm('入力内容をすべてクリアしますか？')) return;
+        startNewEntry(uiState.entryType);
+        AppStore.showToast('すべてクリアしました');
+      },
+      refreshShiftBoard: refreshShiftBoard_,
+      syncToolbarVisibility: syncToolbarVisibility_,
+      syncCalcTargetBtns: syncCalcTargetBtns_,
+      applySelectedCandidate: applySelectedCandidate_,
+      recalc: recalc_
+    });
+
+    syncToolbarVisibility_(); refreshShiftBoard_(); recalc_();
+    var focusEl = document.getElementById(type === 'convert' ? 'newMasterQuery' : 'newLastName');
+    if (focusEl) focusEl.focus();
+  }
+  window.startNewEntry = startNewEntry;
+
+  AppStore.onDataReady(function(st) {
+    if (st.activeMode === 'new' && uiState.entryType) {
+      syncToolbarVisibility_();
+      refreshShiftBoard_();
+      recalc_();
+    }
+  });
+
+  return {};
+})();
+</script>
