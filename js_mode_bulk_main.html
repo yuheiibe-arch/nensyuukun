@@ -1,16 +1,32 @@
 <script>
 /**
  * ============================================================================
- * js_mode_bulk_main.html : ③ 一括計算モード 制御（動的エリア完全連動）
- * 設計鉄則               : 1ファイル190行以内 / 年度・エリアハードコードゼロ
+ * js_mode_bulk_main.html : ③ 一括計算モード 制御（医師情報優先・移行シート・既存保護転記）
+ * 設計鉄則               : 1ファイル215行以内 / AppStore.parseShiftSlots 完全統一
  * ============================================================================
  */
 var ModeBulk = (function () {
   var st = {
     initialized: false,
     area: 'ALL',
+    extCache: {},      // key: sourceType + '_' + fy
+    activeSheetLabel: '',
     computedItems: []
   };
+
+  function normPerson_(s) {
+    return String(s || '').normalize('NFKC').replace(/^[●★◎▼\s]+/, '').replace(/\s+/g, '').trim();
+  }
+
+  function getSelectedTargetFy_() {
+    var el = document.getElementById('bulkTargetFySelect');
+    return Number(el && el.value) || AppStore.getActiveFiscalYear();
+  }
+
+  function getSelectedSourceKey_() {
+    var el = document.getElementById('bulkSourceSelect');
+    return (el && el.value) ? el.value : 'ishi_joho';
+  }
 
   function renderBulkAreaBar_() {
     ModeBulkView.renderAreaButtons(st.area, function(nextArea) {
@@ -19,6 +35,14 @@ var ModeBulk = (function () {
       ModeBulkView.refreshClinicFilter(st.area, '');
       applyFiltersAndPaint_();
     });
+  }
+
+  function syncSaveBtnLabel_() {
+    var btn = document.getElementById('btnBulkSave');
+    var chk = document.getElementById('bulkProtectExistingChk');
+    if (!btn || !chk) return;
+    var fy = getSelectedTargetFy_();
+    btn.textContent = chk.checked ? (fy + '年度 末尾へ一括転記（既存保護）') : (fy + '年度 シートへ一括上書き保存');
   }
 
   function boot() {
@@ -31,66 +55,132 @@ var ModeBulk = (function () {
     }
     renderBulkAreaBar_();
     ModeBulkView.refreshClinicFilter(st.area, document.getElementById('bulkClinicFilter').value || '');
-    recomputeAll_();
+    syncSaveBtnLabel_();
+    loadSourceAndCompute_(false);
   }
 
   function bindEvents_() {
-    ['bulkSourceSelect', 'bulkClinicFilter', 'bulkMgrFilter', 'bulkSearchInput'].forEach(function(id) {
-      document.getElementById(id).addEventListener('input', applyFiltersAndPaint_);
-      document.getElementById(id).addEventListener('change', function() {
-        if (id === 'bulkSourceSelect') recomputeAll_();
-        else applyFiltersAndPaint_();
-      });
+    document.getElementById('bulkSourceSelect').addEventListener('change', function() {
+      var src = getSelectedSourceKey_();
+      var chk = document.getElementById('bulkProtectExistingChk');
+      // 移行シート・医師情報から次年度へ転記する際はデフォルトで既存（新規入職予定者）保護ON
+      if (chk) chk.checked = (src === 'migration' || src === 'ishi_joho');
+      syncSaveBtnLabel_();
+      loadSourceAndCompute_(false);
     });
-    document.getElementById('btnBulkRecalc').addEventListener('click', function() { recomputeAll_(); AppStore.showToast('再計算しました'); });
+    document.getElementById('bulkTargetFySelect').addEventListener('change', function() {
+      syncSaveBtnLabel_();
+      loadSourceAndCompute_(false);
+    });
+    document.getElementById('bulkProtectExistingChk').addEventListener('change', syncSaveBtnLabel_);
+
+    ['bulkClinicFilter', 'bulkMgrFilter', 'bulkSearchInput'].forEach(function(id) {
+      document.getElementById(id).addEventListener('input', applyFiltersAndPaint_);
+      document.getElementById(id).addEventListener('change', applyFiltersAndPaint_);
+    });
+    document.getElementById('btnBulkRecalc').addEventListener('click', function() {
+      loadSourceAndCompute_(true);
+      AppStore.showToast('最新データで再計算しました');
+    });
     document.getElementById('btnBulkSave').addEventListener('click', handleBulkSave_);
     document.getElementById('btnBulkPdf').addEventListener('click', handleBulkPdf_);
   }
 
-  function parseSlotsFromText_(txt, clinic) {
-    var list = [];
-    String(txt || '').split(/\r?\n/).forEach(function(line) {
-      var m = line.match(/(?:【([^】]+)】)?.*?([月火水木金土日])曜.*?(\d{1,2}:\d{2})\s*[～〜\-]\s*(\d{1,2}:\d{2})/);
-      if (m) {
-        var sT = m[3].length === 4 ? '0' + m[3] : m[3];
-        var eT = m[4].length === 4 ? '0' + m[4] : m[4];
-        var loc = m[1] ? m[1].replace(/内科$/, '') : clinic;
-        if (loc) list.push({ day: m[2], clinic: loc, start: sT, end: eT, deductBreak: line.indexOf('休憩なし') === -1 });
+  function loadSourceAndCompute_(forceReload) {
+    var srcKey = getSelectedSourceKey_();
+    var targetFy = getSelectedTargetFy_();
+    var prevFy = AppStore.state.prevFiscalYear || (AppStore.getActiveFiscalYear() - 1);
+    var badge = document.getElementById('bulkSourceMetaBadge');
+
+    if (srcKey === 'saved_target') {
+      if (badge) badge.textContent = '参照中: ' + AppStore.getActiveFiscalYear() + '年度 台帳保存済';
+      recomputeRows_(AppStore.state.contracts2027 || [], targetFy, true);
+      return;
+    }
+    if (srcKey === 'saved_prev') {
+      if (badge) badge.textContent = '参照中: ' + prevFy + '年度 確定台帳';
+      recomputeRows_(AppStore.state.contracts2026 || [], prevFy, true);
+      return;
+    }
+
+    var cacheKey = srcKey + '_' + targetFy;
+    if (!forceReload && st.extCache[cacheKey]) {
+      var cached = st.extCache[cacheKey];
+      if (badge) badge.textContent = '参照タブ: ' + cached.sheetName;
+      recomputeRows_(cached.records, targetFy, false);
+      return;
+    }
+
+    AppStore.runGas('loadExternalBulkSource', srcKey, targetFy).then(function(res) {
+      if (!res || !res.ok) {
+        AppStore.showToast((res && res.message) || '外部シートの読込に失敗しました');
+        recomputeRows_([], targetFy, false);
+        return;
       }
+      st.extCache[cacheKey] = res;
+      if (badge) badge.textContent = '参照タブ: ' + res.sheetName + '（' + res.records.length + '名）';
+      recomputeRows_(res.records, targetFy, false);
+    }).catch(function(e) {
+      AppStore.showToast('読込エラー: ' + (e.message || e));
     });
-    return list;
   }
 
-  function recomputeAll_() {
-    var prevYr = AppStore.state.prevFiscalYear || (AppStore.getActiveFiscalYear() - 1);
-    var srcYr = Number(document.getElementById('bulkSourceSelect').value || prevYr);
-    var rawList = srcYr === prevYr ? AppStore.state.contracts2026 : AppStore.state.contracts2027;
-    var fy = AppStore.getActiveFiscalYear();
+  function buildTargetExistingSet_(targetFy) {
+    var curYr = AppStore.getActiveFiscalYear();
+    var list = (targetFy === curYr ? AppStore.state.contracts2027 : AppStore.state.contracts2026) || [];
+    var meds = {}, names = {};
+    list.forEach(function(r) {
+      var m = String(r['医籍番号'] || '').trim(), n = normPerson_(r['医師名']);
+      if (m) meds[m] = true;
+      if (n) names[n] = true;
+    });
+    return { meds: meds, names: names };
+  }
+
+  function recomputeRows_(rawList, calcFy, isSavedLedger) {
+    var prevFy = AppStore.state.prevFiscalYear || (AppStore.getActiveFiscalYear() - 1);
+    var existSet = buildTargetExistingSet_(calcFy);
 
     st.computedItems = (rawList || []).map(function(row) {
       var name = String(row['医師名'] || '').trim();
       var medNo = String(row['医籍番号'] || '').trim();
-      var normName = name.replace(/^[●★◎▼\s]+/, '').replace(/\s+/g, '');
+      var normName = normPerson_(name);
       var prevRef = (medNo && AppStore.state.prevRefMap.byMedNo[medNo]) || AppStore.state.prevRefMap.byNormName[normName] || null;
-      var prevBase = srcYr === prevYr ? (Number(row['基本時給']) || 0) : (Number(row['前年度基本時給']) || (prevRef ? Number(prevRef.prevBaseWage) : 0) || 0);
-      var evalRank = srcYr === prevYr ? 'C' : String(row['人事評価'] || 'C').toUpperCase();
-      var gradYear = Number(row['医師免許取得年']) || '';
+
+      var clinicMeta = AppStore.getClinicMeta(row['主務拠点'] || (prevRef && prevRef.prevMainClinic) || '');
+      var mainClinic = clinicMeta.base || String(row['主務拠点'] || '');
+      var gradYear = Number(row['医師免許取得年']) || (prevRef && prevRef.prevGradYear) || '';
+      var birthDate = String(row['生年月日'] || (prevRef && prevRef.prevBirthDate) || '');
       var hireDate = String(row['入職日'] || '');
-      var mainClinic = String(row['主務拠点'] || (prevRef && prevRef.prevMainClinic) || '');
-      var clinicMeta = AppStore.getClinicMeta(mainClinic);
       var isMgr = String(row['管理医師'] || '').indexOf('管理') !== -1;
       var workHol = String(row['祝日勤務'] || '').indexOf('あり') !== -1;
       var workNen = String(row['年末年始勤務'] || '').indexOf('あり') !== -1;
+
+      // 2026年度自身の計算時は2026確定時給をそのまま使用、2027年度計算時は2026確定時給を「前年度基本時給」として昇給計算
+      var prevBase = (calcFy > prevFy)
+        ? (Number(row['前年度基本時給']) || (prevRef ? Number(prevRef.prevBaseWage) : 0) || Number(row['基本時給']) || 0)
+        : (Number(row['前年度基本時給']) || 0);
+      var evalRank = isSavedLedger ? String(row['人事評価'] || 'C').toUpperCase() : 'C';
+      var directWageOverride = (calcFy <= prevFy && Number(row['基本時給']) > 0) ? Number(row['基本時給']) : '';
+
+      var baseInfo = NenshuCalc.calcBaseWage({
+        fiscalYear: calcFy, gradYear: gradYear, hireYearMonth: hireDate,
+        evalRank: evalRank, prevBaseWage: prevBase, baseWageOverride: directWageOverride
+      });
+      var baseWage = baseInfo.baseWage || Number(row['基本時給']) || (prevRef ? Number(prevRef.prevBaseWage) : 0) || 0;
+
+      var shinEval = NenshuCalc.checkShinryo({ fiscalYear: calcFy, startDate: calcFy + '-04-01', birthDate: birthDate, isManager: isMgr });
+      var savedShinStr = String(row['診療報酬改定加算対象'] || (prevRef && prevRef.prevShinryo) || '');
+      var shinTarget = shinEval.eligible && (savedShinStr.indexOf('対象外') === -1);
+
       var shiftRaw = String(row['勤務備考（休憩あり）'] || row['勤務備考'] || '');
-      var slots = parseSlotsFromText_(shiftRaw, mainClinic);
+      var slots = AppStore.parseShiftSlots(shiftRaw, mainClinic);
+      var calc = NenshuCalc.calculateAll({
+        fiscalYear: calcFy, baseWage: baseWage, shiftSlots: slots,
+        isManager: isMgr, workHoliday: workHol, workNenmatsu: workNen, shinryoTarget: shinTarget
+      });
 
-      var baseInfo = NenshuCalc.calcBaseWage({ fiscalYear: fy, gradYear: gradYear, hireYearMonth: hireDate, evalRank: evalRank, prevBaseWage: prevBase, baseWageOverride: '' });
-      var baseWage = baseInfo.baseWage || Number(row['基本時給']) || 0;
-      var shinEval = NenshuCalc.checkShinryo({ fiscalYear: fy, startDate: fy + '-04-01', birthDate: String(row['生年月日'] || ''), isManager: isMgr });
-      var shinTarget = shinEval.eligible && (String(row['診療報酬改定加算対象'] || '').indexOf('対象外') === -1);
-
-      var calc = NenshuCalc.calculateAll({ fiscalYear: fy, baseWage: baseWage, shiftSlots: slots, isManager: isMgr, workHoliday: workHol, workNenmatsu: workNen, shinryoTarget: shinTarget });
-      if (!slots.length && Number(row['確定提示年収']) > 0) {
+      if (isSavedLedger && !slots.length && Number(row['確定提示年収']) > 0) {
         calc.annualTeiji = Number(row['確定提示年収']);
         calc.monthlyTotal = Number(row['月給総額']) || Math.round(calc.annualTeiji / 12);
         calc.annualRiron = Number(row['確定理論年収']) || calc.annualTeiji;
@@ -98,12 +188,19 @@ var ModeBulk = (function () {
         calc.weekHours = Number(row['週労働時間']) || 0;
       }
 
-      var prevAnn = prevRef ? Number(prevRef.prevAnnualTeiji) || 0 : (srcYr === prevYr ? Number(row['確定提示年収']) || 0 : 0);
+      var prevAnn = (calcFy > prevFy && prevRef) ? (Number(prevRef.prevAnnualTeiji) || 0) : 0;
+      var alreadyInTarget = !isSavedLedger && !!((medNo && existSet.meds[medNo]) || existSet.names[normName]);
+
       return {
-        rawRow: row, medNo: medNo, name: name, mainClinic: mainClinic, area: clinicMeta.area,
+        rawRow: row, calcFy: calcFy, medNo: medNo, name: name,
+        kana: String(row['フリガナ'] || (prevRef && prevRef.prevKana) || ''),
+        birthDate: birthDate, mainClinic: mainClinic, area: clinicMeta.area,
         isManager: isMgr, evalRank: evalRank, gradYear: gradYear, hireDate: hireDate,
-        prevBase: prevBase, baseWage: baseWage, baseInfo: baseInfo, workHol: workHol, workNen: workNen, shinTarget: shinTarget,
-        shiftRaw: shiftRaw, calc: calc, diffPrev: (prevAnn > 0 && calc.annualTeiji > 0) ? (calc.annualTeiji - prevAnn) : ''
+        prevBase: prevBase, baseWage: baseWage, baseInfo: baseInfo,
+        workHol: workHol, workNen: workNen, shinTarget: shinTarget,
+        shiftRaw: ShiftParser.extractActivePeriodText(shiftRaw),
+        calc: calc, alreadyInTarget: alreadyInTarget,
+        diffPrev: (prevAnn > 0 && calc.annualTeiji > 0) ? (calc.annualTeiji - prevAnn) : ''
       };
     });
     applyFiltersAndPaint_();
@@ -124,12 +221,11 @@ var ModeBulk = (function () {
   }
 
   function buildRecordPayload_(it) {
-    var fy = AppStore.getActiveFiscalYear();
     return {
       profile: {
         medNo: it.medNo, jinjerNo: it.rawRow['jinjer番号'] || '', name: it.name,
-        kana: it.rawRow['フリガナ'] || '', specialty: it.rawRow['専門'] || '',
-        birthDate: it.rawRow['生年月日'] || '', gradYear: it.gradYear,
+        kana: it.kana, specialty: it.rawRow['専門'] || '小児科',
+        birthDate: it.birthDate, gradYear: it.gradYear,
         hireDate: it.hireDate, mainClinic: it.mainClinic
       },
       calcInput: {
@@ -138,29 +234,40 @@ var ModeBulk = (function () {
         isManager: it.isManager, workHoliday: it.workHol, workNenmatsu: it.workNen, shinryoTarget: it.shinTarget
       },
       calcResult: it.calc, shiftText: it.shiftRaw, shiftBreakText: it.shiftRaw,
-      changeReason: '一括計算保存', startDate: fy + '/04/01', status: '一括計算済'
+      sourceTab: it.rawRow['_sourceSheet'] || getSelectedSourceKey_(),
+      changeReason: getSelectedSourceKey_() === 'migration' ? '移行シート一括転記' : '医師情報一括計算',
+      startDate: it.calcFy + '/04/01', status: '一括計算済'
     };
   }
 
   function applyFiltersAndPaint_() {
     var filtered = getFilteredItems_();
-    var fy = AppStore.getActiveFiscalYear();
     ModeBulkView.renderSummary(filtered);
     ModeBulkView.renderRows(filtered, function(idx, newRank) {
       var target = filtered[idx];
       if (!target) return;
       target.evalRank = newRank;
-      var bi = NenshuCalc.calcBaseWage({ fiscalYear: fy, gradYear: target.gradYear, hireYearMonth: target.hireDate, evalRank: newRank, prevBaseWage: target.prevBase });
+      var bi = NenshuCalc.calcBaseWage({
+        fiscalYear: target.calcFy, gradYear: target.gradYear, hireYearMonth: target.hireDate,
+        evalRank: newRank, prevBaseWage: target.prevBase
+      });
       target.baseInfo = bi;
       if (bi.baseWage) target.baseWage = bi.baseWage;
-      target.calc = NenshuCalc.calculateAll({ fiscalYear: fy, baseWage: target.baseWage, shiftSlots: parseSlotsFromText_(target.shiftRaw, target.mainClinic), isManager: target.isManager, workHoliday: target.workHol, workNenmatsu: target.workNen, shinryoTarget: target.shinTarget });
+      target.calc = NenshuCalc.calculateAll({
+        fiscalYear: target.calcFy, baseWage: target.baseWage,
+        shiftSlots: AppStore.parseShiftSlots(target.shiftRaw, target.mainClinic),
+        isManager: target.isManager, workHoliday: target.workHol, workNenmatsu: target.workNen, shinryoTarget: target.shinTarget
+      });
+      var prevRef = (target.medNo && AppStore.state.prevRefMap.byMedNo[target.medNo]) || AppStore.state.prevRefMap.byNormName[normPerson_(target.name)] || null;
+      var prevAnn = (prevRef && target.calcFy > (AppStore.state.prevFiscalYear || 2026)) ? (Number(prevRef.prevAnnualTeiji) || 0) : 0;
+      target.diffPrev = (prevAnn > 0 && target.calc.annualTeiji > 0) ? (target.calc.annualTeiji - prevAnn) : '';
       applyFiltersAndPaint_();
     }, function(idx, btnEl) {
       var target = filtered[idx];
       if (!target) return;
       btnEl.disabled = true; btnEl.textContent = '⏳ 生成中...';
-      AppStore.runGas('saveSingleContractRecord', fy, buildRecordPayload_(target)).then(function(saveRes) {
-        return AppStore.runGas('exportPdfBySheetRow', fy, saveRes.rowIndex, {});
+      AppStore.runGas('saveSingleContractRecord', target.calcFy, buildRecordPayload_(target)).then(function(saveRes) {
+        return AppStore.runGas('exportPdfBySheetRow', target.calcFy, saveRes.rowIndex, {});
       }).then(function(pdfRes) {
         if (pdfRes.folderUrl) { var fl = document.getElementById('bulkFolderQuickLink'); fl.href = pdfRes.folderUrl; fl.style.display = 'inline-flex'; }
         AppStore.openPdfPreview(pdfRes);
@@ -172,21 +279,31 @@ var ModeBulk = (function () {
   function handleBulkSave_() {
     var items = getFilteredItems_();
     if (!items.length) return;
+    var fy = getSelectedTargetFy_();
+    var protectExisting = !!document.getElementById('bulkProtectExistingChk').checked;
     var btn = document.getElementById('btnBulkSave');
-    btn.disabled = true; btn.textContent = '⏳ 保存中...';
-    AppStore.runGas('saveBulkContractRecords', AppStore.getActiveFiscalYear(), items.map(buildRecordPayload_)).then(function(res) {
-      AppStore.showToast(res.savedCount + ' 名を保存しました'); return AppStore.refreshAllData();
+    btn.disabled = true; btn.textContent = '⏳ 転記中...';
+
+    AppStore.runGas('saveBulkContractRecords', fy, items.map(buildRecordPayload_), { onlyAppendNew: protectExisting }).then(function(res) {
+      var msg = fy + '年度シートへ ' + res.savedCount + ' 名を転記しました';
+      if (res.skippedCount > 0) msg += '（登録済 ' + res.skippedCount + ' 名は上書きせず保護）';
+      AppStore.showToast(msg);
+      return AppStore.refreshAllData();
+    }).then(function() {
+      loadSourceAndCompute_(false);
     }).catch(function(e) { AppStore.showToast('エラー: ' + (e.message || e)); })
-    .finally(function() { btn.disabled = false; btn.textContent = '一括シート保存'; });
+    .finally(function() { btn.disabled = false; syncSaveBtnLabel_(); });
   }
 
   function handleBulkPdf_() {
+    var fy = getSelectedTargetFy_();
     var btn = document.getElementById('btnBulkPdf');
     btn.disabled = true; btn.textContent = '⏳ 一括出力中...';
-    AppStore.showToast('対象年度シートの全件PDF出力（同名上書き）を開始しました...');
-    AppStore.runGas('exportAllYearPdfs', AppStore.getActiveFiscalYear()).then(function(res) {
+    AppStore.showToast(fy + '年度シートの全件PDF出力（同名上書き）を開始しました...');
+    AppStore.runGas('exportAllYearPdfs', fy).then(function(res) {
       if (res && res.folderUrl) { var fl = document.getElementById('bulkFolderQuickLink'); fl.href = res.folderUrl; fl.style.display = 'inline-flex'; }
-      AppStore.showToast(res.exportedCount + ' 名分のPDF出力が完了しました'); return AppStore.refreshAllData();
+      AppStore.showToast(res.exportedCount + ' 名分のPDF出力が完了しました');
+      return AppStore.refreshAllData();
     }).catch(function(e) { AppStore.showToast('エラー: ' + (e.message || e)); })
     .finally(function() { btn.disabled = false; btn.textContent = 'PDF一括出力（同名上書き）'; });
   }

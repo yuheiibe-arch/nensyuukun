@@ -1,8 +1,8 @@
 <script>
 /**
  * ============================================================================
- * js_mode_bulk_view.html : ③ 一括計算モード（動的エリアボタン＆自動配色バッジ対応）
- * 設計鉄則               : 1ファイル180行以内 / 福岡等の新エリア追加に自動追従
+ * js_mode_bulk_view.html : ③ 一括計算モード（医師情報[優先]／移行シート切替・既存保護対応）
+ * 設計鉄則               : 1ファイル185行以内
  * ============================================================================
  */
 var ModeBulkView = (function () {
@@ -14,27 +14,37 @@ var ModeBulkView = (function () {
       '<div class="card" style="margin-bottom:12px;">' +
         '<div class="card-head">' +
           '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">' +
-            '<h2 class="card-title">一括シミュレーション</h2>' +
+            '<h2 class="card-title">一括計算・年度台帳転記</h2>' +
             '<div class="seg-group" id="bulkAreaSeg"></div>' +
+            '<span id="bulkSourceMetaBadge" style="font-size:11.5px;font-weight:700;color:#1D4ED8;background:#EFF6FF;border:1px solid #BFDBFE;padding:3px 9px;border-radius:999px;"></span>' +
           '</div>' +
           '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">' +
-            '<a id="bulkFolderQuickLink" href="#" target="_blank" rel="noopener" class="btn-secondary" style="display:none;color:#047857;border-color:#6EE7B7;">📁 保存先ドライブを開く</a>' +
+            '<a id="bulkFolderQuickLink" href="#" target="_blank" rel="noopener" class="btn-secondary" style="display:none;color:#047857;border-color:#6EE7B7;">📁 保存先ドライブ</a>' +
             '<button type="button" class="btn-secondary" id="btnBulkRecalc">再計算</button>' +
-            '<button type="button" class="btn-secondary" id="btnBulkSave">一括シート保存</button>' +
+            '<button type="button" class="btn-secondary" id="btnBulkSave">末尾へ一括転記（既存保護）</button>' +
             '<button type="button" class="btn-primary" id="btnBulkPdf">PDF一括出力（同名上書き）</button>' +
           '</div>' +
         '</div>' +
         '<div class="card-body">' +
-          '<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:10px;">' +
+          '<div style="display:grid;grid-template-columns:1.45fr 0.85fr 1fr 0.8fr 1fr;gap:10px;margin-bottom:10px;">' +
             '<div class="field">' +
-              '<label>参照年度シート</label>' +
+              '<label>① 勤務シフト参照元（通常は医師情報を優先）</label>' +
               '<select id="bulkSourceSelect">' +
-                '<option value="' + prevYr + '">' + prevYr + '年度（在籍ベース）</option>' +
-                '<option value="' + curYr + '">' + curYr + '年度（保存済分）</option>' +
+                '<option value="ishi_joho" selected>📋 医師情報シート（通常・期中変更［優先］）</option>' +
+                '<option value="migration">🚀 移行シート（次年度一括更新作業用）</option>' +
+                '<option value="saved_target">💾 ' + curYr + '年度 台帳シート（保存済・新規予定者）</option>' +
+                '<option value="saved_prev">📁 ' + prevYr + '年度 台帳シート（前年確定実績）</option>' +
               '</select>' +
             '</div>' +
             '<div class="field">' +
-              '<label>主務拠点（エリア・地域順）</label>' +
+              '<label>② 計算・転記先年度</label>' +
+              '<select id="bulkTargetFySelect">' +
+                '<option value="' + curYr + '" selected>' + curYr + '年度 として計算・転記</option>' +
+                '<option value="' + prevYr + '">' + prevYr + '年度 として計算（期中変更等）</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="field">' +
+              '<label>主務拠点（地域順）</label>' +
               '<select id="bulkClinicFilter"></select>' +
             '</div>' +
             '<div class="field">' +
@@ -51,20 +61,26 @@ var ModeBulkView = (function () {
             '</div>' +
           '</div>' +
 
-          '<div class="chip-row" style="margin-top:0;">' +
-            '<span class="chip">対象 <b id="bulkSumCount" class="num">0 名</b></span>' +
-            '<span class="chip">提示年収計 <b id="bulkSumAnnual" class="num">—</b></span>' +
-            '<span class="chip">月給計 <b id="bulkSumMonthly" class="num">—</b></span>' +
-            '<span class="chip">平均週時間 <b id="bulkAvgWeekHrs" class="num">—</b></span>' +
-            '<span class="chip">加重平均時給 <b id="bulkWeightedHourly" class="num">—</b></span>' +
-            '<span class="chip">理論年収計 <b id="bulkSumRiron" class="num">—</b></span>' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">' +
+            '<div class="chip-row" style="margin-top:0;">' +
+              '<span class="chip">対象 <b id="bulkSumCount" class="num">0 名</b></span>' +
+              '<span class="chip">うち未転記 <b id="bulkNewCount" class="num" style="color:#1D4ED8;">0 名</b></span>' +
+              '<span class="chip">提示年収計 <b id="bulkSumAnnual" class="num">—</b></span>' +
+              '<span class="chip">月給計 <b id="bulkSumMonthly" class="num">—</b></span>' +
+              '<span class="chip">平均週時間 <b id="bulkAvgWeekHrs" class="num">—</b></span>' +
+              '<span class="chip">加重平均時給 <b id="bulkWeightedHourly" class="num">—</b></span>' +
+            '</div>' +
+            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#334155;cursor:pointer;">' +
+              '<input type="checkbox" id="bulkProtectExistingChk" checked>' +
+              '<span>転記先の年度シートに計算済の医師（新規入職予定者等）は上書きせず保護して末尾追記</span>' +
+            '</label>' +
           '</div>' +
         '</div>' +
       '</div>' +
 
       '<div class="card">' +
-        '<div style="overflow-x:auto;">' +
-          '<table class="kv-table" id="bulkResultTable" style="min-width:1060px;">' +
+        '<div class="bulk-table-wrap" style="overflow-x:auto;">' +
+          '<table class="kv-table" id="bulkResultTable" style="min-width:1080px;">' +
             '<thead>' +
               '<tr>' +
                 '<th>医師名</th><th>エリア / 拠点</th><th>区分</th><th>評価</th>' +
@@ -94,14 +110,14 @@ var ModeBulkView = (function () {
 
   function refreshClinicFilter(area, currentVal) {
     var sel = document.getElementById('bulkClinicFilter');
-    if (!sel) return;
-    sel.innerHTML = AppStore.buildGroupedClinicOptionsHtml(area, [], currentVal, 'すべての拠点');
+    if (sel) sel.innerHTML = AppStore.buildGroupedClinicOptionsHtml(area, [], currentVal, 'すべての拠点');
   }
 
   function renderSummary(items) {
-    var count = items.length;
+    var count = items.length, newCnt = 0;
     var sumAnnual = 0, sumMonthly = 0, sumWeek = 0, sumRiron = 0, sumYearHrs = 0;
     items.forEach(function(it) {
+      if (!it.alreadyInTarget) newCnt++;
       sumAnnual += Number(it.calc.annualTeiji) || 0;
       sumMonthly += Number(it.calc.monthlyTotal) || 0;
       sumWeek += Number(it.calc.weekHours) || 0;
@@ -109,11 +125,11 @@ var ModeBulkView = (function () {
       sumYearHrs += Number(it.calc.yearHours) || 0;
     });
     document.getElementById('bulkSumCount').textContent = count + ' 名';
+    document.getElementById('bulkNewCount').textContent = newCnt + ' 名';
     document.getElementById('bulkSumAnnual').textContent = AppStore.fmtYen(sumAnnual);
     document.getElementById('bulkSumMonthly').textContent = AppStore.fmtYen(sumMonthly);
     document.getElementById('bulkAvgWeekHrs').textContent = (count > 0 ? Math.round((sumWeek / count) * 10) / 10 : 0) + ' h';
     document.getElementById('bulkWeightedHourly').textContent = AppStore.fmtYen(sumYearHrs > 0 ? Math.round(sumRiron / sumYearHrs) : 0);
-    document.getElementById('bulkSumRiron').textContent = AppStore.fmtYen(sumRiron);
   }
 
   function renderRows(items, onEvalChange, onRowPdfClick) {
@@ -129,8 +145,11 @@ var ModeBulkView = (function () {
       var meta = AppStore.getClinicMeta(it.mainClinic);
       var gEsc = AppStore.escHtml(meta.group || '');
       var gStyle = meta.group ? AppStore.getGroupStyleVars(meta.group) : '';
+      var protectBadge = it.alreadyInTarget
+        ? ' <span style="font-size:10px;font-weight:700;background:#DCFCE7;color:#166534;padding:1px 6px;border-radius:4px;margin-left:4px;">台帳登録済</span>'
+        : '';
       return '<tr>' +
-        '<td><b>' + AppStore.escHtml(it.name) + '</b></td>' +
+        '<td><b>' + AppStore.escHtml(it.name) + '</b>' + protectBadge + '</td>' +
         '<td>' + (meta.group ? '<span class="grp-badge" style="' + gStyle + '">' + gEsc + '</span>' : '') + AppStore.escHtml(it.mainClinic || '—') + '</td>' +
         '<td>' + (it.isManager ? '管理' : '—') + '</td>' +
         '<td><select data-bulk-eval="' + idx + '" style="padding:3px 6px;border-radius:4px;border:1px solid var(--border-strong);font-weight:600;">' +
@@ -154,6 +173,9 @@ var ModeBulkView = (function () {
     });
   }
 
-  return { renderLayout: renderLayout, renderAreaButtons: renderAreaButtons, refreshClinicFilter: refreshClinicFilter, renderSummary: renderSummary, renderRows: renderRows };
+  return {
+    renderLayout: renderLayout, renderAreaButtons: renderAreaButtons,
+    refreshClinicFilter: refreshClinicFilter, renderSummary: renderSummary, renderRows: renderRows
+  };
 })();
 </script>

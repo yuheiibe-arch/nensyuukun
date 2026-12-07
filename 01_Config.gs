@@ -22,7 +22,6 @@ const APP_CONST = {
   }
 };
 
-/** 年度別台帳（2026年度・2027年度…）の共通見出し定義（全36列・jinjer連携対応） */
 const YEAR_SHEET_HEADERS = [
   '医籍番号', 'jinjer番号', '医師名', 'フリガナ', '専門', '生年月日', '医師免許取得年', '入職日',
   '主務拠点', '管理医師', '祝日勤務', '年末年始勤務', '週労働時間', '勤務備考', '勤務備考（休憩あり）',
@@ -32,7 +31,6 @@ const YEAR_SHEET_HEADERS = [
   '計算シート作成日', '参照元タブ名', 'ステータス', '年収計算PDF', '最終更新日時'
 ];
 
-/** スプレッドシート起動時のカスタムメニュー */
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('🌸 年収くん管理')
@@ -43,13 +41,11 @@ function onOpen() {
     .addToUi();
 }
 
-/** ホームとなる『年収くん』スプレッドシートを取得 */
 function getHomeSpreadsheet() {
   const active = SpreadsheetApp.getActiveSpreadsheet();
   return active ? active : SpreadsheetApp.openById(APP_CONST.FALLBACK_SS_ID);
 }
 
-/** URLまたはID文字列からGoogleリソースID（シートID・フォルダID）を抽出 */
 function extractGoogleId(urlOrId) {
   if (!urlOrId) return '';
   const str = String(urlOrId).trim();
@@ -60,7 +56,6 @@ function extractGoogleId(urlOrId) {
   return str;
 }
 
-/** 『設定』シートを読み込み、キー名をプロパティとする設定オブジェクトを返す */
 function getSystemConfig() {
   const ss = getHomeSpreadsheet();
   const sh = ss.getSheetByName(APP_CONST.SHEETS.SETTINGS);
@@ -83,10 +78,6 @@ function getSystemConfig() {
   return cfg;
 }
 
-/**
- * 【共通書式ルール】対象シートの全データ範囲を「左詰め・上下中央・統一フォント」に整える
- * 今後の全モジュールでシート書き込み直後に必ず呼び出す
- */
 function applyStandardLeftFormat(sh, rowCount, colCount) {
   const r = rowCount || Math.max(1, sh.getLastRow());
   const c = colCount || Math.max(1, sh.getLastColumn());
@@ -96,7 +87,6 @@ function applyStandardLeftFormat(sh, rowCount, colCount) {
     .setFontFamily(APP_CONST.FONT_FAMILY);
 }
 
-/** 年度別台帳シートの数値カンマ書式＋左詰め一括適用ヘルパー */
 function formatYearSheetStandard(sh) {
   const lastR = sh.getLastRow();
   const lastC = Math.max(YEAR_SHEET_HEADERS.length, sh.getLastColumn());
@@ -109,19 +99,18 @@ function formatYearSheetStandard(sh) {
   applyStandardLeftFormat(sh, lastR, lastC);
 }
 
-/** 初期セットアップ実行関数（既存データは消さずに整備・左詰め適用） */
 function setupInitialSheets() {
   const ss = getHomeSpreadsheet();
-
   const setSh = getOrCreateSheet_(ss, APP_CONST.SHEETS.SETTINGS);
   const defaultSettings = [
     ['対象年度', '-', '2027', '現在メインで計算・編集する対象年度'],
     ['医師マスタ', '医師マスタ', 'https://docs.google.com/spreadsheets/d/1-Ss0Zo1TZkl01d208_zVpG9DSLWOwLh7DntsvvK81Fc/edit#gid=0', '全医師検索（初期：小児科優先）'],
-    ['医師情報_常勤', '常勤2026年度', 'https://docs.google.com/spreadsheets/d/1aEjphEv_63SeWQmwiOy9sx7IrMfawU01sHbKd_Ki4iA/edit#gid=629226948', '完成版の常勤医師台帳（シフト・在籍の正）'],
+    ['医師情報_常勤', '常勤2026年度', 'https://docs.google.com/spreadsheets/d/1aEjphEv_63SeWQmwiOy9sx7IrMfawU01sHbKd_Ki4iA/edit#gid=629226948', '通常・期中変更時の最優先ソース'],
+    ['移行シート', '-', 'https://docs.google.com/spreadsheets/d/13PlAElj8SODdBNME28TIDpifxG0oxS3wAnKIsFTa53k/edit#gid=505786170', '次年度更新作業時のみ使用する一括計算ソース'],
     ['医師情報_新規', '常勤・定期非常勤2027年度（新規）', 'https://docs.google.com/spreadsheets/d/1aEjphEv_63SeWQmwiOy9sx7IrMfawU01sHbKd_Ki4iA/edit#gid=540982635', '新規入職予定者の取り込み元'],
-    ['医師情報_非常勤', '定期非常勤2026年度', 'https://docs.google.com/spreadsheets/d/1aEjphEv_63SeWQmwiOy9sx7IrMfawU01sHbKd_Ki4iA/edit#gid=735145190', '定期非常勤・常勤転換比較・今後のAIメール用'],
-    ['卒後年収設定', '卒後年収', 'https://docs.google.com/spreadsheets/d/1YpQ2cbK-oz2XQ3u34sNL8haJ6IMyq7lpWcdJondO0LY/edit#gid=1954206256', '初年度基本時給テーブル（医師免許取得年基準）'],
-    ['時給・拠点マスタ', '拠点名', 'https://docs.google.com/spreadsheets/d/14RbsDcv0nXfEwweki8-9cK3lQUg1XUuhozLNF9u2qAs/edit#gid=80595023', '拠点正規化・氏名辞書・YYYY上期/下期時給の動的検索'],
+    ['医師情報_非常勤', '定期非常勤2026年度', 'https://docs.google.com/spreadsheets/d/1aEjphEv_63SeWQmwiOy9sx7IrMfawU01sHbKd_Ki4iA/edit#gid=735145190', '定期非常勤・常勤転換比較'],
+    ['卒後年収設定', '卒後年収', 'https://docs.google.com/spreadsheets/d/1YpQ2cbK-oz2XQ3u34sNL8haJ6IMyq7lpWcdJondO0LY/edit#gid=1954206256', '初年度基本時給テーブル'],
+    ['時給・拠点マスタ', '拠点名', 'https://docs.google.com/spreadsheets/d/14RbsDcv0nXfEwweki8-9cK3lQUg1XUuhozLNF9u2qAs/edit#gid=80595023', '拠点正規化・表記揺れ辞書'],
     ['帳票出力フォルダ', '年収計算', 'https://drive.google.com/drive/folders/1FeM-jMuBTAWx7OTeTEtbkIP4RsuUUQJV', '配下の「年収計算 > YYYY年度」へPDFを上書き保存']
   ];
 
@@ -163,21 +152,16 @@ function getOrCreateSheet_(ss, name) {
 
 function initSubSheet_(ss, name, headers) {
   const sh = getOrCreateSheet_(ss, name);
-  if (sh.getLastRow() === 0) {
-    sh.getRange(1, 1, 1, headers.length).setValues([headers]);
-  }
+  if (sh.getLastRow() === 0) sh.getRange(1, 1, 1, headers.length).setValues([headers]);
   styleHeaderRow_(sh, headers.length);
   applyStandardLeftFormat(sh);
 }
 
 function styleHeaderRow_(sh, colCount) {
   sh.getRange(1, 1, 1, colCount)
-    .setBackground(APP_CONST.BRAND_SOFT)
-    .setFontColor(APP_CONST.HEADER_TEXT)
-    .setFontWeight('bold')
-    .setFontFamily(APP_CONST.FONT_FAMILY)
-    .setHorizontalAlignment('left')
-    .setVerticalAlignment('middle')
+    .setBackground(APP_CONST.BRAND_SOFT).setFontColor(APP_CONST.HEADER_TEXT)
+    .setFontWeight('bold').setFontFamily(APP_CONST.FONT_FAMILY)
+    .setHorizontalAlignment('left').setVerticalAlignment('middle')
     .setBorder(true, true, true, true, true, true, '#E4E4E5', SpreadsheetApp.BorderStyle.SOLID);
   sh.setRowHeight(1, 34);
   sh.setFrozenRows(1);

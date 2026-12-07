@@ -1,8 +1,8 @@
 <script>
 /**
  * ============================================================================
- * js_shift_parser.html : 契約シフト文字列解析・期中変更分割・重複統合モジュール
- * 設計鉄則             : 1ファイル145行以内 / 3期間変更(112h)や2期間変更(73h)を完全防止
+ * js_shift_parser.html : 契約シフト文字列解析・期中変更分割・第N曜日統合モジュール
+ * 設計鉄則             : 1ファイル145行以内 / 移行シート・医師情報の全書式に対応
  * ============================================================================
  */
 var ShiftParser = (function () {
@@ -15,18 +15,12 @@ var ShiftParser = (function () {
     return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + Math.round(m % 60)).slice(-2);
   }
 
-  /**
-   * 期中変更（2期間・3期間記載）から最新の適用期間ブロックのみを抽出する
-   * - 日付範囲見出し（2026/04/01～、10/1～、12月から、2026年10月以降 等）および同行記載に対応
-   * - 見出し書式が特殊な場合でも「祝日・年末年始」フッター直後の次ブロック開始を自動検知
-   */
   function extractActivePeriodText(rawText) {
     var txt = String(rawText || '');
     if (!txt.trim()) return '';
 
-    // 同一行に「2026/10/01～2027/03/31 【拠点】...」と書かれている場合は見出しの直後で改行分離
     var preSplit = txt.replace(
-      /((?:20\d{2}[\/\-年])?\d{1,2}[\/\-月]\d{1,2}日?\s*[～〜~\-ー－]\s*(?:20\d{2}[\/\-年])?\d{1,2}[\/\-月]\d{1,2}日?)\s*(?=【|毎週|[月火水木金土日]曜)/g,
+      /((?:20\d{2}[\/\-年])?\d{1,2}[\/\-月]\d{1,2}日?\s*[～〜~\-ー－]\s*(?:20\d{2}[\/\-年])?\d{1,2}[\/\-月]\d{1,2}日?)\s*(?=【|毎週|第[1-5１-５]|[月火水木金土日]曜)/g,
       '$1\n'
     );
 
@@ -72,7 +66,7 @@ var ShiftParser = (function () {
     return joined;
   }
 
-  /** 同一曜日の重複時間帯（交互勤務や二重行）を1週あたり実働分の和集合へ統合 */
+  /** 同一曜日の重複時間帯（第1＋第2・3・4・5や第2＋第4などの複数行記載）を1週あたり上限1.0で和集合統合 */
   function sanitizeSlotsForCalc(shiftSlots) {
     var list = shiftSlots || [];
     if (list.length <= 1) return list;
@@ -117,7 +111,6 @@ var ShiftParser = (function () {
     return out;
   }
 
-  /** 勤務備考テキストから最新期間のシフト枠配列を生成（曜日逆行による期間境界も自動検出） */
   function parseContractShiftSlots(rawText, defaultClinic, clinicsMaster) {
     var activeTxt = extractActivePeriodText(rawText);
     var resolveName = function(nm) {
@@ -148,20 +141,20 @@ var ShiftParser = (function () {
       if (!dows.length) return;
 
       var noBreak = /休憩なし|休憩無/.test(line);
-      var isAlt = /(隔週|第\s*[1-5]\s*[・､,、]\s*[1-5]|月\s*2\s*回)/.test(line);
+      var isNth = /第\s*[1-5](?:\s*[・､,、]\s*[1-5])*/.test(line) || /隔週/.test(line);
 
-      // 万が一見出し無しで2期間が縦に並んでいる場合（月〜土まで出た後に再び月・火に戻る場合）、新期間としてリセット
       var firstDowNum = DOW_IDX[dows[0]] || 0;
-      if (!isAlt && rawSlots.length >= 3 && firstDowNum > 0 && firstDowNum < maxDowSeen) {
+      if (!isNth && rawSlots.length >= 3 && firstDowNum > 0 && firstDowNum < maxDowSeen) {
         rawSlots = [];
         maxDowSeen = 0;
       }
 
+      // 現行規定（移行シート実績準拠）：第N曜日指定がある場合も週所定枠1.0として扱い、同日複数行（第2＋第4、第1＋第2・3・4・5）は上限1.0に自動統合
       dows.forEach(function(d) {
         if ((DOW_IDX[d] || 0) > maxDowSeen) maxDowSeen = DOW_IDX[d];
         var dup = rawSlots.find(function(ex) { return ex.day === d && ex.start === sStr && ex.end === eStr; });
-        if (dup) dup.weight = Math.min(1.0, (dup.weight || 1.0) + (isAlt ? 0.5 : 1.0));
-        else rawSlots.push({ day: d, clinic: lastClinic || defBase, start: sStr, end: eStr, deductBreak: !noBreak, weight: isAlt ? 0.5 : 1.0 });
+        if (dup) dup.weight = 1.0;
+        else rawSlots.push({ day: d, clinic: lastClinic || defBase, start: sStr, end: eStr, deductBreak: !noBreak, weight: 1.0 });
       });
     });
     return sanitizeSlotsForCalc(rawSlots);
