@@ -8,6 +8,149 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap">
   <?!= include('css_theme'); ?>
+  <style>
+    /* グローバル読込プログレスバー＆ワークスペース待機オーバーレイ */
+    .g-load-bar {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      height: 3px;
+      z-index: 9999;
+      overflow: hidden;
+      background: rgba(37, 99, 235, 0.12);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    .g-load-bar.is-active { opacity: 1; }
+    .g-load-bar::after {
+      content: '';
+      position: absolute;
+      top: 0; bottom: 0; left: -40%;
+      width: 40%;
+      background: linear-gradient(90deg, transparent, #2563EB, #06B6D4, transparent);
+      animation: gLoadSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    @keyframes gLoadSlide {
+      0%   { left: -40%; width: 35%; }
+      50%  { width: 55%; }
+      100% { left: 100%; width: 35%; }
+    }
+    .g-load-overlay {
+      position: fixed;
+      top: 52px; left: 0; right: 0; bottom: 0;
+      z-index: 950;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(248, 250, 252, 0.74);
+      backdrop-filter: blur(3px);
+      -webkit-backdrop-filter: blur(3px);
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.18s ease, visibility 0.18s ease;
+    }
+    .g-load-overlay.is-active {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+    }
+    .g-load-card {
+      background: #FFFFFF;
+      border: 1px solid #CBD5E1;
+      border-radius: 14px;
+      padding: 22px 28px;
+      min-width: 320px;
+      max-width: 420px;
+      box-shadow: 0 14px 34px rgba(15, 23, 42, 0.12);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 10px;
+    }
+    .g-load-spinner {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 3px solid #DBEAFE;
+      border-top-color: #2563EB;
+      border-right-color: #0891B2;
+      animation: gSpin 0.75s linear infinite;
+    }
+    @keyframes gSpin { to { transform: rotate(360deg); } }
+    .spin-inline {
+      display: inline-block;
+      animation: gSpin 0.85s linear infinite;
+    }
+    .g-load-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #0F172A;
+      letter-spacing: 0.01em;
+    }
+    .g-load-sub {
+      font-size: 12px;
+      color: #475569;
+      line-height: 1.5;
+    }
+    .g-load-meta {
+      font-size: 11px;
+      font-weight: 600;
+      color: #2563EB;
+      min-height: 15px;
+    }
+
+    /* 一括計算テーブル：スクロール追従固定ヘッダー＆視認性強化・ソートUI */
+    #view-bulk .table-wrap,
+    #view-bulk .bulk-table-wrap,
+    #view-bulk div:has(> table) {
+      max-height: calc(100vh - 205px);
+      overflow: auto !important;
+      position: relative;
+      border-radius: 10px;
+    }
+    #view-bulk table {
+      border-collapse: separate;
+      border-spacing: 0;
+    }
+    #view-bulk thead th {
+      position: sticky;
+      top: 0;
+      z-index: 25;
+      background: #DCE6F2 !important;
+      color: #0F172A !important;
+      font-weight: 700 !important;
+      border-bottom: 2px solid #94A3B8 !important;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+      user-select: none;
+      transition: background 0.14s ease, color 0.14s ease;
+      white-space: nowrap;
+    }
+    #view-bulk thead th.is-sortable { cursor: pointer; }
+    #view-bulk thead th.is-sortable:hover { background: #CBD8EA !important; }
+    #view-bulk thead th.is-sorted {
+      background: #C7D9F8 !important;
+      color: #1D4ED8 !important;
+      border-bottom-color: #2563EB !important;
+    }
+    #view-bulk .th-sort-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    #view-bulk .th-sort-icon {
+      font-size: 10px;
+      opacity: 0.45;
+      line-height: 1;
+    }
+    #view-bulk thead th.is-sorted .th-sort-icon {
+      opacity: 1;
+      color: #1D4ED8;
+      font-size: 10.5px;
+    }
+    #view-bulk tbody tr:hover td { background: #F8FAFC; }
+  </style>
   <script>
     window.addEventListener('error', function(e) {
       var b = document.getElementById('globalJsErrBar');
@@ -29,8 +172,22 @@
     }
   </script>
 </head>
-<body>
+<body class="is-app-busy">
+  <!-- 最上部プログレスバー（初期ON） -->
+  <div id="globalLoadBar" class="g-load-bar is-active" aria-hidden="true"></div>
+
   <div id="globalJsErrBar" style="display:none;background:#DC2626;color:#FFF;padding:8px 16px;font-size:12px;font-weight:700;"></div>
+
+  <!-- 全体読込オーバーレイ（初期ON：マスタ同期完了と同時に自動でフェードアウト） -->
+  <div id="globalLoadOverlay" class="g-load-overlay is-active" role="status" aria-live="polite">
+    <div class="g-load-card">
+      <div class="g-load-spinner"></div>
+      <div id="gLoadTitle" class="g-load-title">マスタ・空き枠データを読み込み中...</div>
+      <div id="gLoadSub" class="g-load-sub">拠点マスタ・都道府県エリア情報を取得しています</div>
+      <div id="gLoadSec" class="g-load-meta"></div>
+      <button type="button" id="gLoadDismissBtn" class="btn-ghost" style="display:none;margin-top:4px;font-size:11px;padding:4px 10px;">このまま画面を表示する</button>
+    </div>
+  </div>
 
   <div class="app-shell">
     <header class="topbar">
@@ -86,7 +243,7 @@
     </main>
   </div>
 
-  <!-- 共通：クイックシフト設定モーダル（エリア切替・拠点検索・2診警告対応） -->
+  <!-- 共通：クイックシフト設定モーダル -->
   <div class="modal-backdrop" id="shiftModal" style="display:none;">
     <div class="modal-panel">
       <div class="modal-head">
@@ -170,7 +327,9 @@
   <?!= include('js_calc_calendar'); ?>
   <?!= include('js_calc_client'); ?>
   <?!= include('js_clinic_helper'); ?>
+  <?!= include('js_shift_parser'); ?>
   <?!= include('js_api_store'); ?>
+  <?!= include('js_loading_ui'); ?>
   <?!= include('js_mode_new_view'); ?>
   <?!= include('js_mode_new_modal'); ?>
   <?!= include('js_mode_new_shift'); ?>
@@ -181,5 +340,6 @@
   <?!= include('js_mode_exist_main'); ?>
   <?!= include('js_mode_bulk_view'); ?>
   <?!= include('js_mode_bulk_main'); ?>
+  <?!= include('js_bulk_sorter'); ?>
 </body>
 </html>

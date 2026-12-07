@@ -1,0 +1,215 @@
+<script>
+/**
+ * ============================================================================
+ * js_bulk_sorter.html : 一括計算テーブル マルチカラムソート制御（単一責務）
+ * 初期並び順          : 東京 → 神奈川 → 埼玉 → 千葉 → 茨城 → 関西（同一地域内は拠点名→医師名順）
+ * 設計鉄則            : 1ファイル150行以内 / フィルタ・再計算後もソート状態を自動維持
+ * ============================================================================
+ */
+var BulkTableSorter = (function () {
+  var EVAL_ORDER = { 'S': 1, 'A': 2, 'B': 3, 'C': 4, 'D': 5 };
+  var state = {
+    colIdx: 1,       // デフォルト: 1列目（エリア / 拠点）
+    dir: 'asc',      // 'asc' | 'desc'
+    observer: null
+  };
+
+  function getHost_() {
+    return document.getElementById('view-bulk');
+  }
+
+  function parseNum_(txt) {
+    var s = String(txt || '').normalize('NFKC').replace(/[,，¥￥円h時間%\s ]/g, '').trim();
+    if (!s || s === '—' || s === '-' || s === 'ー') return null;
+    var n = Number(s);
+    return isNaN(n) ? null : n;
+  }
+
+  function getKanaByName_(docName) {
+    var clean = String(docName || '').replace(/\s+/g, '');
+    var pools = [
+      (typeof AppStore !== 'undefined' && AppStore.state && AppStore.state.contracts2027) || [],
+      (typeof AppStore !== 'undefined' && AppStore.state && AppStore.state.contracts2026) || []
+    ];
+    for (var p = 0; p < pools.length; p++) {
+      for (var i = 0; i < pools[p].length; i++) {
+        var d = pools[p][i];
+        if (d && String(d['医師名'] || '').replace(/\s+/g, '') === clean && d['フリガナ']) {
+          return String(d['フリガナ']);
+        }
+      }
+    }
+    return docName;
+  }
+
+  function extractSortKey_(tr, colIdx, colType) {
+    var cells = tr.children;
+    var td = cells[colIdx];
+    if (!td) return '';
+
+    if (colType === 'region') {
+      var badge = td.querySelector('span');
+      var groupTxt = badge ? badge.textContent.trim() : '';
+      var fullTxt = td.textContent.trim();
+      var clinicTxt = groupTxt && fullTxt.indexOf(groupTxt) === 0 ? fullTxt.slice(groupTxt.length).trim() : fullTxt;
+      var meta = (typeof AppStore !== 'undefined' && clinicTxt) ? AppStore.getClinicMeta(clinicTxt) : null;
+      var rank = (typeof ClinicHelper !== 'undefined')
+        ? ClinicHelper.getRegionRank(groupTxt || (meta && meta.group), meta && meta.area)
+        : 50;
+      var docName = cells[0] ? cells[0].textContent.trim() : '';
+      return { rank: rank, clinic: clinicTxt, name: getKanaByName_(docName) };
+    }
+
+    if (colType === 'name') {
+      var nm = td.textContent.trim();
+      return getKanaByName_(nm) + '|' + nm;
+    }
+
+    if (colType === 'mgr') {
+      var t = td.textContent.trim();
+      return /管理/.test(t) ? 1 : 2;
+    }
+
+    if (colType === 'eval') {
+      var sel = td.querySelector('select');
+      var v = sel ? String(sel.value || '').toUpperCase() : td.textContent.trim().toUpperCase();
+      return EVAL_ORDER[v] || 9;
+    }
+
+    if (colType === 'num') {
+      return parseNum_(td.textContent);
+    }
+
+    return td.textContent.trim();
+  }
+
+  function detectColType_(label) {
+    var s = String(label || '').replace(/\s+/g, '');
+    if (/エリア|拠点/.test(s)) return 'region';
+    if (/医師名|氏名/.test(s)) return 'name';
+    if (/^区分$|管理/.test(s)) return 'mgr';
+    if (/評価/.test(s)) return 'eval';
+    if (/時給|時間|月給|年収|前年比|差額|手当|基本給/.test(s)) return 'num';
+    if (/帳票|PDF|操作/.test(s)) return 'none';
+    return 'text';
+  }
+
+  function compareRows_(a, b, dir, colType) {
+    var sign = dir === 'asc' ? 1 : -1;
+    var ka = a.key, kb = b.key;
+
+    if (colType === 'region') {
+      if (ka.rank !== kb.rank) return (ka.rank - kb.rank) * sign;
+      var cCmp = ka.clinic.localeCompare(kb.clinic, 'ja');
+      if (cCmp !== 0) return cCmp * sign;
+      return ka.name.localeCompare(kb.name, 'ja');
+    }
+
+    if (colType === 'num') {
+      if (ka === null && kb === null) return a.origIdx - b.origIdx;
+      if (ka === null) return 1;  // 空欄・ハイフンは常に末尾へ
+      if (kb === null) return -1;
+      if (ka !== kb) return (ka - kb) * sign;
+      return a.origIdx - b.origIdx;
+    }
+
+    if (typeof ka === 'number' && typeof kb === 'number') {
+      return ka !== kb ? (ka - kb) * sign : (a.origIdx - b.origIdx);
+    }
+
+    var sCmp = String(ka).localeCompare(String(kb), 'ja');
+    return sCmp !== 0 ? sCmp * sign : (a.origIdx - b.origIdx);
+  }
+
+  function applyEnhancementAndSort_() {
+    var host = getHost_();
+    if (!host) return;
+    var table = host.querySelector('table');
+    if (!table) return;
+    var theadRow = table.querySelector('thead tr');
+    var tbody = table.querySelector('tbody');
+    if (!theadRow || !tbody) return;
+
+    if (state.observer) state.observer.disconnect();
+
+    try {
+      var ths = Array.prototype.slice.call(theadRow.children);
+      ths.forEach(function (th, idx) {
+        var baseLabel = th.getAttribute('data-base-label');
+        if (!baseLabel) {
+          baseLabel = th.textContent.replace(/[▲▼⇅]/g, '').trim();
+          th.setAttribute('data-base-label', baseLabel);
+        }
+        var cType = detectColType_(baseLabel);
+        th.setAttribute('data-col-type', cType);
+
+        if (cType === 'none') {
+          th.classList.remove('is-sortable', 'is-sorted');
+          return;
+        }
+
+        th.classList.add('is-sortable');
+        var isActive = (idx === state.colIdx);
+        th.classList.toggle('is-sorted', isActive);
+        var icon = isActive ? (state.dir === 'asc' ? '▲' : '▼') : '⇅';
+        th.innerHTML = '<span class="th-sort-wrap"><span>' + baseLabel + '</span><span class="th-sort-icon">' + icon + '</span></span>';
+
+        if (!th._sortBound) {
+          th._sortBound = true;
+          th.addEventListener('click', function () {
+            if (state.colIdx === idx) {
+              state.dir = (state.dir === 'asc') ? 'desc' : 'asc';
+            } else {
+              state.colIdx = idx;
+              // 金額・時間列は初回クリックで「高い順(▼)」、地域・氏名・区分・評価は「昇順(▲)」
+              state.dir = (cType === 'num') ? 'desc' : 'asc';
+            }
+            applyEnhancementAndSort_();
+          });
+        }
+      });
+
+      var activeTh = ths[state.colIdx];
+      var activeType = activeTh ? activeTh.getAttribute('data-col-type') : 'region';
+      var trs = Array.prototype.slice.call(tbody.querySelectorAll('tr'));
+      if (trs.length > 1 && activeType !== 'none') {
+        var wrapped = trs.map(function (tr, i) {
+          return { tr: tr, origIdx: i, key: extractSortKey_(tr, state.colIdx, activeType) };
+        });
+        wrapped.sort(function (a, b) { return compareRows_(a, b, state.dir, activeType); });
+
+        var changed = wrapped.some(function (w, i) { return w.tr !== trs[i]; });
+        if (changed) {
+          var frag = document.createDocumentFragment();
+          wrapped.forEach(function (w) { frag.appendChild(w.tr); });
+          tbody.appendChild(frag);
+        }
+      }
+    } finally {
+      if (state.observer) {
+        state.observer.takeRecords();
+        state.observer.observe(host, { childList: true, subtree: true });
+      }
+    }
+  }
+
+  function init_() {
+    var host = getHost_();
+    if (!host) return;
+    state.observer = new MutationObserver(function () {
+      applyEnhancementAndSort_();
+    });
+    state.observer.observe(host, { childList: true, subtree: true });
+    applyEnhancementAndSort_();
+  }
+
+  if (typeof AppStore !== 'undefined' && AppStore.onDomReady) {
+    AppStore.onDomReady(init_);
+    AppStore.onDataReady(function () { setTimeout(applyEnhancementAndSort_, 30); });
+  } else {
+    document.addEventListener('DOMContentLoaded', init_);
+  }
+
+  return { refresh: applyEnhancementAndSort_ };
+})();
+</script>

@@ -1,8 +1,8 @@
 <script>
 /**
  * ============================================================================
- * js_mode_exist_main.html : ② 既存常勤モード 制御（配列参照維持・確定シフト完全同期版）
- * 設計鉄則                : 1ファイル245行以内 / slots配列の参照切り離し防止
+ * js_mode_exist_main.html : ② 既存常勤モード 制御（期中変更・略称拠点完全対応版）
+ * 設計鉄則                : 1ファイル235行以内 / AppStore共通シフトパーサー連携
  * ============================================================================
  */
 var ModeExist = (function () {
@@ -102,13 +102,14 @@ var ModeExist = (function () {
     st.prevAnnualTeiji = prevRef ? Number(prevRef.prevAnnualTeiji) || 0 : (Number(d['確定提示年収']) || 0);
     st.shinryoManual = null;
 
-    var mainC = String(d['主務拠点'] || (prevRef && prevRef.prevMainClinic) || '').trim();
-    if (mainC) {
-      var meta = AppStore.getClinicMeta(mainC);
+    var rawMainC = String(d['主務拠点'] || (prevRef && prevRef.prevMainClinic) || '').trim();
+    var meta = AppStore.getClinicMeta(rawMainC);
+    var mainC = meta.base || rawMainC;
+    if (meta.area) {
       var areas = AppStore.getAreas(getRefDate_());
-      if (meta.area && areas.indexOf(meta.area) !== -1) {
+      if (areas.indexOf(meta.area) !== -1) {
         st.area = meta.area;
-        st.groups = AppStore.getGroupsByArea(st.area, getRefDate_());
+        st.groups = AppStore.getGroupsByArea(meta.area, getRefDate_());
       }
     }
 
@@ -116,7 +117,7 @@ var ModeExist = (function () {
     renderExistAreaControls_();
     st.workHol = flags.workHol;
     st.workNen = flags.workNen;
-    st.slots = parseShiftLinesToSlots_(d['勤務備考（休憩あり）'] || d['勤務備考'] || '', mainC);
+    st.slots = AppStore.parseShiftSlots(d['勤務備考（休憩あり）'] || d['勤務備考'] || '', mainC);
     refreshExistBoard_();
     recalcAndPaint_();
   }
@@ -152,20 +153,6 @@ var ModeExist = (function () {
       syncMemoTextFromSlots_();
       recalcAndPaint_();
     });
-  }
-
-  function parseShiftLinesToSlots_(rawText, defaultClinic) {
-    var slots = [];
-    String(rawText || '').split(/\r?\n/).forEach(function(line) {
-      var m = line.match(/(?:【([^】]+)】)?.*?([月火水木金土日])曜.*?(\d{1,2}:\d{2})\s*[～〜\-]\s*(\d{1,2}:\d{2})/);
-      if (m) {
-        var sTime = m[3].length === 4 ? '0' + m[3] : m[3];
-        var eTime = m[4].length === 4 ? '0' + m[4] : m[4];
-        var clinic = m[1] ? m[1].replace(/内科$/, '') : defaultClinic;
-        if (clinic) slots.push({ day: m[2], clinic: clinic, start: sTime, end: eTime, deductBreak: line.indexOf('休憩なし') === -1 });
-      }
-    });
-    return slots;
   }
 
   function bindEvents_() {

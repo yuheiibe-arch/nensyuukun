@@ -1,0 +1,142 @@
+<script>
+/**
+ * ============================================================================
+ * js_loading_ui.html : 画面全体の読込・GAS通信ステータス視覚化モジュール（単一責務）
+ * 設計鉄則           : 1ファイル150行以内 / AppStore.runGas 自動フック・チラつき防止付
+ * ============================================================================
+ */
+var LoadingUI = (function () {
+  var tasks = {};
+  var seq = 0;
+  var hideTimer = null;
+  var stepTimer = null;
+  var startedAt = 0;
+
+  var TASK_META = [
+    { re: /^getAppBootstrapData$/i, blocking: true, title: 'マスタ・空き枠データを読み込み中...', steps: ['拠点マスタ・都道府県エリア情報を取得しています', '常勤契約・既存シフト・空き枠データを集計しています', '画面データを整形しています（まもなく完了します）'] },
+    { re: /(exportPdf|Pdf)/i,       blocking: true, title: '年収計算書PDFを生成中...',           steps: ['帳票レイアウトを作成しGoogleドライブへ出力しています'] },
+    { re: /(save|overwrite|bulk)/i, blocking: true, title: 'スプレッドシートへ保存中...',         steps: ['年度シートおよび契約履歴ログを更新しています'] }
+  ];
+
+  function resolveMeta_(fnName) {
+    var name = String(fnName || '');
+    for (var i = 0; i < TASK_META.length; i++) {
+      if (TASK_META[i].re.test(name)) return TASK_META[i];
+    }
+    return { blocking: false, title: 'データ通信中...', steps: ['サーバーと通信しています'] };
+  }
+
+  function getEls_() {
+    return {
+      bar: document.getElementById('globalLoadBar'),
+      ov: document.getElementById('globalLoadOverlay'),
+      title: document.getElementById('gLoadTitle'),
+      sub: document.getElementById('gLoadSub'),
+      sec: document.getElementById('gLoadSec'),
+      skip: document.getElementById('gLoadDismissBtn'),
+      relBtn: document.getElementById('btnReloadMaster')
+    };
+  }
+
+  function startStepTicker_(meta) {
+    clearInterval(stepTimer);
+    startedAt = Date.now();
+    var steps = (meta && meta.steps) || ['読み込み中...'];
+    var els = getEls_();
+    if (els.title && meta) els.title.textContent = meta.title;
+    if (els.sub) els.sub.textContent = steps[0];
+    if (els.sec) els.sec.textContent = '';
+    if (els.skip) els.skip.style.display = 'none';
+
+    stepTimer = setInterval(function () {
+      var elapsed = (Date.now() - startedAt) / 1000;
+      var curEls = getEls_();
+      if (curEls.sec && elapsed >= 1.0) curEls.sec.textContent = elapsed.toFixed(0) + '秒経過';
+      if (curEls.sub && steps.length > 1) {
+        var idx = elapsed < 2.2 ? 0 : (elapsed < 5.0 ? 1 : Math.min(steps.length - 1, 2));
+        curEls.sub.textContent = steps[idx];
+      }
+      if (curEls.skip && elapsed >= 10) curEls.skip.style.display = 'inline-flex';
+    }, 500);
+  }
+
+  function syncDom_() {
+    var keys = Object.keys(tasks);
+    var hasAny = keys.length > 0;
+    var activeBlocking = null;
+    for (var i = keys.length - 1; i >= 0; i--) {
+      if (tasks[keys[i]].blocking) { activeBlocking = tasks[keys[i]]; break; }
+    }
+
+    var els = getEls_();
+    document.body.classList.toggle('is-app-busy', hasAny);
+    if (els.bar) els.bar.classList.toggle('is-active', hasAny);
+    if (els.relBtn) {
+      els.relBtn.disabled = hasAny;
+      els.relBtn.innerHTML = hasAny ? '<span class="spin-inline">↻</span> 同期中...' : '↻ 同期';
+    }
+
+    if (activeBlocking) {
+      clearTimeout(hideTimer);
+      if (els.ov && !els.ov.classList.contains('is-active')) {
+        els.ov.classList.add('is-active');
+      }
+      startStepTicker_(activeBlocking);
+    } else {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(function () {
+        clearInterval(stepTimer);
+        var curOv = document.getElementById('globalLoadOverlay');
+        if (curOv) curOv.classList.remove('is-active');
+      }, 150);
+    }
+  }
+
+  function begin(key, meta) {
+    var id = key || ('t_' + (++seq));
+    tasks[id] = meta || resolveMeta_(id);
+    syncDom_();
+    return id;
+  }
+
+  function end(id) {
+    if (id && tasks[id]) delete tasks[id];
+    syncDom_();
+  }
+
+  function forceClear() {
+    tasks = {};
+    syncDom_();
+  }
+
+  function hookAppStore_() {
+    if (typeof AppStore === 'undefined') return;
+    if (AppStore.state && AppStore.state.isSyncing) {
+      begin('__boot__', resolveMeta_('getAppBootstrapData'));
+    }
+    if (AppStore.runGas && !AppStore.runGas._loadingWrapped) {
+      var origRunGas = AppStore.runGas;
+      AppStore.runGas = function (fnName) {
+        var tid = begin('', resolveMeta_(fnName));
+        var p = origRunGas.apply(AppStore, arguments);
+        return p.then(function (res) { end(tid); return res; }, function (err) { end(tid); throw err; });
+      };
+      AppStore.runGas._loadingWrapped = true;
+    }
+    if (AppStore.onDataReady) {
+      AppStore.onDataReady(function (st) {
+        if (!st || !st.isSyncing) end('__boot__');
+      });
+    }
+  }
+
+  window.addEventListener('error', forceClear);
+  document.addEventListener('DOMContentLoaded', function () {
+    var skipBtn = document.getElementById('gLoadDismissBtn');
+    if (skipBtn) skipBtn.addEventListener('click', forceClear);
+  });
+
+  hookAppStore_();
+  return { begin: begin, end: end, forceClear: forceClear };
+})();
+</script>

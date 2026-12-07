@@ -1,8 +1,8 @@
 <script>
 /**
  * ============================================================================
- * js_api_store.html : GAS通信・年度動的状態・開院日ロック対応API
- * 設計鉄則          : 1ファイル175行以内 / 基準日連動の拠点フィルタを全モードへ供給
+ * js_api_store.html : GAS通信・ClinicHelper / ShiftParser 統合データストア
+ * 設計鉄則          : 1ファイル185行以内 / 分割された2モジュールをクリーンに仲介
  * ============================================================================
  */
 var AppStore = (function () {
@@ -13,31 +13,16 @@ var AppStore = (function () {
   }
 
   var initFy = detectDefaultFiscalYear_();
-
   var state = {
-    fiscalYear: initFy,
-    prevFiscalYear: initFy - 1,
-    isSyncing: true,
-    activeMode: 'new',
-    contracts2026: [],
-    contracts2027: [],
-    busyShifts: [],
-    prevRefMap: { byMedNo: {}, byNormName: {} },
-    clinicsMaster: [],
-    clinicList: [],
-    listeners: []
+    fiscalYear: initFy, prevFiscalYear: initFy - 1, isSyncing: true, activeMode: 'new',
+    contracts2026: [], contracts2027: [], busyShifts: [],
+    prevRefMap: { byMedNo: {}, byNormName: {} }, clinicsMaster: [], clinicList: [], listeners: []
   };
 
-  function getActiveFiscalYear() {
-    return Number(state.fiscalYear) || detectDefaultFiscalYear_();
-  }
-
+  function getActiveFiscalYear() { return Number(state.fiscalYear) || detectDefaultFiscalYear_(); }
   function getDefaultDates() {
     var fy = getActiveFiscalYear();
-    return {
-      fiscalYear: fy, prevFiscalYear: fy - 1,
-      startDate: fy + '-04-01', endDate: (fy + 1) + '-03-31', midDate: fy + '-07-01'
-    };
+    return { fiscalYear: fy, prevFiscalYear: fy - 1, startDate: fy + '-04-01', endDate: (fy + 1) + '-03-31', midDate: fy + '-07-01' };
   }
 
   function onDomReady(fn) {
@@ -48,11 +33,8 @@ var AppStore = (function () {
   function runGas(fnName) {
     var args = Array.prototype.slice.call(arguments, 1);
     return new Promise(function(resolve, reject) {
-      if (typeof google === 'undefined' || !google.script || !google.script.run) {
-        reject(new Error('GAS環境外')); return;
-      }
-      var runner = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
-      runner[fnName].apply(runner, args);
+      if (typeof google === 'undefined' || !google.script || !google.script.run) { reject(new Error('GAS環境外')); return; }
+      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[fnName].apply(null, args);
     });
   }
 
@@ -74,26 +56,49 @@ var AppStore = (function () {
     return String(s || '').replace(/[&<>"']/g, function(c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; });
   }
 
+  function installCalcOverlapGuard_() {
+    if (typeof NenshuCalc === 'undefined' || typeof ShiftParser === 'undefined' || !NenshuCalc.calculateAll || NenshuCalc._overlapGuarded) return;
+    var origCalcAll = NenshuCalc.calculateAll;
+    NenshuCalc.calculateAll = function(opts) {
+      if (opts && Array.isArray(opts.shiftSlots) && opts.shiftSlots.length > 0) {
+        var cloned = Object.assign({}, opts);
+        cloned.shiftSlots = ShiftParser.sanitizeSlotsForCalc(opts.shiftSlots);
+        return origCalcAll.call(NenshuCalc, cloned);
+      }
+      return origCalcAll.call(NenshuCalc, opts);
+    };
+    NenshuCalc._overlapGuarded = true;
+  }
+
+  function normalizeContractRows_(rows, clinicsMaster) {
+    return (rows || []).map(function(d) {
+      if (!d) return d;
+      if (d['主務拠点']) {
+        var meta = ClinicHelper.getClinicMeta(clinicsMaster, d['主務拠点']);
+        if (meta && meta.area && meta.base) d['主務拠点'] = meta.base;
+      }
+      if (typeof ShiftParser !== 'undefined') {
+        if (d['勤務備考（休憩あり）']) d['勤務備考（休憩あり）'] = ShiftParser.extractActivePeriodText(d['勤務備考（休憩あり）']);
+        if (d['勤務備考']) d['勤務備考'] = ShiftParser.extractActivePeriodText(d['勤務備考']);
+      }
+      return d;
+    });
+  }
+
   function openPdfPreview(pdfRes) {
     if (!pdfRes) return;
-    var modal = document.getElementById('pdfPreviewModal');
-    var frame = document.getElementById('pdfPreviewFrame');
-    var titleEl = document.getElementById('pdfModalTitle');
-    var extLink = document.getElementById('pdfModalExternalLink');
+    var modal = document.getElementById('pdfPreviewModal'), frame = document.getElementById('pdfPreviewFrame');
+    var titleEl = document.getElementById('pdfModalTitle'), extLink = document.getElementById('pdfModalExternalLink');
     var folderLink = document.getElementById('pdfModalFolderLink');
     if (!modal || !frame) { if (pdfRes.url) window.open(pdfRes.url, '_blank'); return; }
 
-    var fileId = pdfRes.fileId || '';
-    if (!fileId && pdfRes.url) {
-      var m = String(pdfRes.url).match(/\/d\/([a-zA-Z0-9_-]+)/);
-      if (m) fileId = m[1];
-    }
+    var fileId = pdfRes.fileId || ((String(pdfRes.url || '').match(/\/d\/([a-zA-Z0-9_-]+)/) || [])[1] || '');
     var previewUrl = fileId ? ('https://drive.google.com/file/d/' + fileId + '/preview') : pdfRes.url;
     titleEl.textContent = pdfRes.fileName || '年収計算書.pdf';
     extLink.href = pdfRes.url || previewUrl;
     if (folderLink) {
       if (pdfRes.folderUrl) { folderLink.href = pdfRes.folderUrl; folderLink.style.display = 'inline-flex'; }
-      else { folderLink.style.display = 'none'; }
+      else folderLink.style.display = 'none';
     }
     frame.src = previewUrl;
     modal.style.display = 'flex';
@@ -109,8 +114,7 @@ var AppStore = (function () {
     var box = document.getElementById(slotId);
     if (!box || !pdfRes) return;
     var hasFolder = !!pdfRes.folderUrl;
-    box.style.display = 'block';
-    box.className = 'pdf-ready-box';
+    box.style.display = 'block'; box.className = 'pdf-ready-box';
     box.innerHTML =
       '<div class="pdf-ready-name">📄 ' + escHtml(pdfRes.fileName || 'PDF出力済') + '（同名上書き済）</div>' +
       '<div class="' + (hasFolder ? 'pdf-ready-actions-3' : 'pdf-ready-actions') + '">' +
@@ -126,6 +130,7 @@ var AppStore = (function () {
   function notifyDataReady() { state.listeners.forEach(function(fn) { try { fn(state); } catch (e) { console.error(e); } }); }
 
   function refreshAllData() {
+    installCalcOverlapGuard_();
     var badge = document.getElementById('fyBadge');
     state.isSyncing = true;
     if (badge) badge.textContent = 'マスタ同期中...';
@@ -137,8 +142,8 @@ var AppStore = (function () {
         state.clinicsMaster = ClinicHelper.sortClinics(boot.clinics || []);
         state.clinicList = state.clinicsMaster.map(function(c) { return c.base; });
         state.busyShifts = boot.busyShifts || [];
-        state.contracts2026 = boot.contractsPrev || boot.contracts2026 || [];
-        state.contracts2027 = boot.contractsTarget || boot.contracts2027 || [];
+        state.contracts2026 = normalizeContractRows_(boot.contractsPrev || boot.contracts2026 || [], state.clinicsMaster);
+        state.contracts2027 = normalizeContractRows_(boot.contractsTarget || boot.contracts2027 || [], state.clinicsMaster);
         state.prevRefMap = boot.prevRefMap || { byMedNo: {}, byNormName: {} };
         if (boot.errors && boot.errors.length > 0) showToast('マスタ読込注意: ' + boot.errors[0]);
       }
@@ -164,6 +169,7 @@ var AppStore = (function () {
   }
 
   onDomReady(function() {
+    installCalcOverlapGuard_();
     document.querySelectorAll('.mode-tab').forEach(function(btn) { btn.addEventListener('click', function() { switchMode(btn.dataset.mode); }); });
     var relBtn = document.getElementById('btnReloadMaster');
     if (relBtn) relBtn.addEventListener('click', function() { refreshAllData().then(function() { showToast('最新の拠点・医師マスタを同期しました'); }); });
@@ -186,6 +192,7 @@ var AppStore = (function () {
     getFilteredClinics: function(a, g, s, dStr) { return ClinicHelper.getFilteredClinics(state.clinicsMaster, a, g, s, dStr); },
     buildGroupedClinicOptionsHtml: function(a, g, v, p, dStr) { return ClinicHelper.buildGroupedOptionsHtml(state.clinicsMaster, a, g, v, p, dStr); },
     getClinicMeta: function(b) { return ClinicHelper.getClinicMeta(state.clinicsMaster, b); },
+    parseShiftSlots: function(raw, defC) { return ShiftParser.parseContractShiftSlots(raw, defC, state.clinicsMaster); },
     getVacancyInfo: function(b, d, j, i, m, sp) { return ClinicHelper.getVacancyInfo(state.clinicsMaster, state.busyShifts, b, d, j, i, m, sp); },
     openPdfPreview: openPdfPreview, renderPdfResultCard: renderPdfResultCard
   };

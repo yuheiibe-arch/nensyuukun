@@ -1,57 +1,70 @@
 <script>
 /**
  * ============================================================================
- * js_clinic_helper.html : 開院日ロック・エリア抽出・親和性カラーパレット管理
- * 設計鉄則              : 1ファイル190行以内 / 東京・神奈川の親和性配色＋新エリア自動配色
+ * js_clinic_helper.html : 拠点マスタ検索・地域優先順・動的表記揺れ・空き枠計算
+ * 標準地域順            : 東京 → 神奈川 → 埼玉 → 千葉 → 茨城 → 関西 → その他
+ * 設計鉄則              : 1ファイル165行以内
  * ============================================================================
  */
 var ClinicHelper = (function () {
-  // 地域ごとの親和性を考慮した推奨トーン（未定義の新地域がシートに追加された場合はPALETTEから自動割当）
-  var PREFERRED_TONES = {
-    '東京':   { solid: '#2563EB', bg: '#EFF6FF', tint: '#F3F7FF', ink: '#1D4ED8', bd: '#BFDBFE' }, // Royal Blue
-    '神奈川': { solid: '#4F46E5', bg: '#EEF2FF', tint: '#F4F6FF', ink: '#4338CA', bd: '#C7D2FE' }, // Indigo Blue（東京と親和性の高い藍青）
-    '埼玉':   { solid: '#059669', bg: '#ECFDF5', tint: '#F2FBF7', ink: '#047857', bd: '#A7F3D0' }, // Emerald
-    '千葉':   { solid: '#0891B2', bg: '#ECFEFF', tint: '#F2FCFD', ink: '#0E7490', bd: '#A5F3FC' }, // Cyan Teal
-    '茨城':   { solid: '#D97706', bg: '#FFFBEB', tint: '#FFFDF4', ink: '#B45309', bd: '#FDE68A' }, // Amber
-    '関西':   { solid: '#E11D48', bg: '#FFF1F2', tint: '#FFF6F7', ink: '#BE123C', bd: '#FECDD3' }, // Rose
-    '大阪':   { solid: '#E11D48', bg: '#FFF1F2', tint: '#FFF6F7', ink: '#BE123C', bd: '#FECDD3' }, // Rose
-    '福岡':   { solid: '#EA580C', bg: '#FFF7ED', tint: '#FFFAF5', ink: '#C2410C', bd: '#FED7AA' }  // Coral Orange
-  };
+  var REGION_PRIORITY = ['東京', '神奈川', '埼玉', '千葉', '茨城', '関西'];
+  var KANSAI_PREFS = ['大阪', '兵庫', '京都', '奈良', '滋賀', '和歌山'];
 
-  var AUTO_PALETTE = [
+  var PALETTE = [
+    { solid: '#2563EB', bg: '#EFF6FF', tint: '#F3F7FF', ink: '#1D4ED8', bd: '#BFDBFE' }, // 東京 (Blue)
+    { solid: '#4F46E5', bg: '#EEF2FF', tint: '#F4F6FF', ink: '#4338CA', bd: '#C7D2FE' }, // 神奈川 (Indigo)
+    { solid: '#059669', bg: '#ECFDF5', tint: '#F2FBF7', ink: '#047857', bd: '#A7F3D0' }, // 埼玉 (Emerald)
+    { solid: '#0891B2', bg: '#ECFEFF', tint: '#F2FCFD', ink: '#0E7490', bd: '#A5F3FC' }, // 千葉 (Cyan)
+    { solid: '#D97706', bg: '#FFFBEB', tint: '#FFFDF4', ink: '#B45309', bd: '#FDE68A' }, // 茨城 (Amber)
+    { solid: '#E11D48', bg: '#FFF1F2', tint: '#FFF6F7', ink: '#BE123C', bd: '#FECDD3' }, // 関西 (Rose)
     { solid: '#7C3AED', bg: '#F5F3FF', tint: '#F9F7FF', ink: '#6D28D9', bd: '#DDD6FE' },
-    { solid: '#0D9488', bg: '#F0FDFA', tint: '#F5FEFC', ink: '#0F766E', bd: '#99F6E4' },
-    { solid: '#EA580C', bg: '#FFF7ED', tint: '#FFFAF5', ink: '#C2410C', bd: '#FED7AA' },
-    { solid: '#DB2777', bg: '#FDF2F8', tint: '#FEF7FB', ink: '#BE185D', bd: '#FBCFE8' },
-    { solid: '#0284C7', bg: '#F0F9FF', tint: '#F5FBFF', ink: '#0369A1', bd: '#BAE6FD' },
-    { solid: '#65A30D', bg: '#F7FEE7', tint: '#FAFEF2', ink: '#4D7C0F', bd: '#D9F99D' }
+    { solid: '#EA580C', bg: '#FFF7ED', tint: '#FFFAF5', ink: '#C2410C', bd: '#FED7AA' }
   ];
-  var _groupColorMap = {};
-  var _colorSeq = 0;
+  var _groupColorMap = {}, _colorSeq = 6;
 
   function esc_(s) {
     return String(s || '').replace(/[&<>"']/g, function(c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; });
   }
 
   function normYmd_(dStr) {
-    if (!dStr) return '';
-    var m = String(dStr).trim().match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    var m = String(dStr || '').trim().match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
     return m ? (m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2)) : '';
+  }
+
+  function normKey_(s) {
+    return String(s || '').normalize('NFKC')
+      .replace(/[【】\[\]（）()\s ]/g, '')
+      .replace(/^キャップス(?:クリニック)?/g, '')
+      .replace(/(?:小児科|内科)$/g, '')
+      .replace(/[ヶケヵ]/g, 'ヶ')
+      .trim();
+  }
+
+  /** 指定順（東京→神奈川→埼玉→千葉→茨城→関西→その他→共通）のランク値を返す */
+  function getRegionRank(groupName, areaName) {
+    var g = String(groupName || '').trim();
+    var a = String(areaName || '').trim();
+    if (g === '共通' || a === '共通') return 999;
+    var idx = REGION_PRIORITY.indexOf(g);
+    if (idx !== -1) return idx + 1;
+    if (a === '関西' || KANSAI_PREFS.indexOf(g) !== -1) return REGION_PRIORITY.indexOf('関西') + 1;
+    var aIdx = REGION_PRIORITY.indexOf(a);
+    if (aIdx !== -1) return aIdx + 1;
+    return 50;
   }
 
   function isOpenedBy(clinicObj, refDateStr) {
     if (!clinicObj || !clinicObj.openDate || !refDateStr) return true;
-    var refYmd = normYmd_(refDateStr);
-    var openYmd = normYmd_(clinicObj.openDate);
-    if (!refYmd || !openYmd) return true;
-    return openYmd <= refYmd;
+    var refYmd = normYmd_(refDateStr), openYmd = normYmd_(clinicObj.openDate);
+    return (!refYmd || !openYmd) ? true : (openYmd <= refYmd);
   }
 
   function getGroupStyleVars(groupName) {
     var g = String(groupName || '').trim();
     if (!g) return '';
     if (!_groupColorMap[g]) {
-      _groupColorMap[g] = PREFERRED_TONES[g] || AUTO_PALETTE[(_colorSeq++) % AUTO_PALETTE.length];
+      var rnk = getRegionRank(g, '');
+      _groupColorMap[g] = (rnk >= 1 && rnk <= 6) ? PALETTE[rnk - 1] : PALETTE[(_colorSeq++) % PALETTE.length];
     }
     var c = _groupColorMap[g];
     return '--g-solid:' + c.solid + ';--g-bg:' + c.bg + ';--g-tint:' + c.tint + ';--g-ink:' + c.ink + ';--g-bd:' + c.bd + ';';
@@ -59,10 +72,10 @@ var ClinicHelper = (function () {
 
   function sortClinics(arr) {
     var sorted = (arr || []).slice().sort(function(a, b) {
-      var aa = Number(a.areaRank) || 50, ab = Number(b.areaRank) || 50;
-      if (aa !== ab) return aa - ab;
+      var ra = getRegionRank(a.group, a.area), rb = getRegionRank(b.group, b.area);
+      if (ra !== rb) return ra - rb;
       var ga = Number(a.groupRank) || 50, gb = Number(b.groupRank) || 50;
-      return ga !== gb ? ga - gb : String(a.base).localeCompare(String(b.base), 'ja');
+      return (ga !== gb ? ga - gb : 0) || String(a.base).localeCompare(String(b.base), 'ja');
     });
     sorted.forEach(function(c) { if (!c.isHidden && c.group) getGroupStyleVars(c.group); });
     return sorted;
@@ -70,9 +83,8 @@ var ClinicHelper = (function () {
 
   function extractAreasWithCount(clinicsMaster, refDateStr) {
     var areas = [], counts = { ALL: 0 };
-    (clinicsMaster || []).forEach(function(c) {
-      if (c.isHidden || c.area === '共通' || !c.area) return;
-      if (!isOpenedBy(c, refDateStr)) return;
+    sortClinics(clinicsMaster).forEach(function(c) {
+      if (c.isHidden || c.area === '共通' || !c.area || !isOpenedBy(c, refDateStr)) return;
       if (areas.indexOf(c.area) === -1) areas.push(c.area);
       counts[c.area] = (counts[c.area] || 0) + 1;
       counts.ALL++;
@@ -80,86 +92,88 @@ var ClinicHelper = (function () {
     return { areas: areas, counts: counts };
   }
 
-  function extractAreas(clinicsMaster, refDateStr) {
-    return extractAreasWithCount(clinicsMaster, refDateStr).areas;
-  }
+  function extractAreas(clinicsMaster, refDateStr) { return extractAreasWithCount(clinicsMaster, refDateStr).areas; }
 
   function extractGroupsByArea(clinicsMaster, area, refDateStr) {
     var groups = [];
-    (clinicsMaster || []).forEach(function(c) {
-      if (c.isHidden || c.area === '共通' || !c.group) return;
-      if (!isOpenedBy(c, refDateStr)) return;
+    sortClinics(clinicsMaster).forEach(function(c) {
+      if (c.isHidden || c.area === '共通' || !c.group || !isOpenedBy(c, refDateStr)) return;
       if (area && area !== 'ALL' && c.area !== area) return;
       if (groups.indexOf(c.group) === -1) groups.push(c.group);
     });
     return groups;
   }
 
-  function hasSubject_(clinicObj, subjFilter) {
-    if (!subjFilter) return true;
-    if (Array.isArray(clinicObj.subjs) && clinicObj.subjs.length > 0) return clinicObj.subjs.indexOf(subjFilter) !== -1;
-    return !clinicObj.subj || clinicObj.subj === subjFilter;
+  function getFilteredClinics(clinicsMaster, area, enabledGroups, subjFilter, refDateStr) {
+    var useGroup = Array.isArray(enabledGroups);
+    return sortClinics(clinicsMaster).filter(function(c) {
+      if (c.isHidden || c.area === '共通' || !isOpenedBy(c, refDateStr)) return false;
+      if (area && area !== 'ALL' && c.area !== area) return false;
+      var okSubj = !subjFilter || (Array.isArray(c.subjs) && c.subjs.length ? c.subjs.indexOf(subjFilter) !== -1 : (!c.subj || c.subj === subjFilter));
+      return okSubj && (!useGroup || enabledGroups.indexOf(c.group) !== -1);
+    });
   }
 
-  function getFilteredClinics(clinicsMaster, area, enabledGroups, subjFilter, refDateStr) {
-    var useGroupFilter = Array.isArray(enabledGroups);
-    return (clinicsMaster || []).filter(function(c) {
-      if (c.isHidden || c.area === '共通') return false;
-      if (!isOpenedBy(c, refDateStr)) return false;
-      if (area && area !== 'ALL' && c.area !== area) return false;
-      if (!hasSubject_(c, subjFilter)) return false;
-      if (useGroupFilter) return enabledGroups.indexOf(c.group) !== -1;
-      return true;
+  function getClinicMeta(clinicsMaster, baseName) {
+    var list = clinicsMaster || [];
+    var raw = String(baseName || '').trim();
+    if (!raw) return { base: '', area: '', group: '', subjs: ['小児科'], openDate: '', closeHour: 21 };
+
+    var key = normKey_(raw);
+    var hit = list.find(function(c) {
+      if (c.base === raw || normKey_(c.base) === key) return true;
+      return Array.isArray(c.aliases) && c.aliases.some(function(al) { return al === raw || normKey_(al) === key; });
     });
+
+    if (!hit && key.length >= 2) {
+      var bestScore = 0;
+      list.forEach(function(c) {
+        [c.base].concat(c.aliases || []).forEach(function(cand) {
+          var ck = normKey_(cand);
+          if (ck.length >= 2 && (ck.indexOf(key) === 0 || key.indexOf(ck) === 0)) {
+            var score = Math.min(ck.length, key.length);
+            if (score > bestScore) { bestScore = score; hit = c; }
+          }
+        });
+      });
+    }
+    return hit || { base: normKey_(raw) || raw, area: '', group: '', subjs: ['小児科'], openDate: '', closeHour: 21 };
   }
 
   function buildGroupedOptionsHtml(clinicsMaster, area, enabledGroups, selectedValue, placeholderText, refDateStr) {
-    var list = clinicsMaster || [];
+    var list = sortClinics(clinicsMaster || []);
     if (!list.length) return '<option value="">（拠点マスタ同期中...）</option>';
-
+    var resolvedSel = selectedValue ? getClinicMeta(list, selectedValue).base : '';
     var showAreaPrefix = (!area || area === 'ALL');
-    var useGroupFilter = !showAreaPrefix && Array.isArray(enabledGroups) && enabledGroups.length > 0;
-    var filtered = list.filter(function(c) {
-      if (!isOpenedBy(c, refDateStr)) return false;
-      if (c.area === '共通') return true;
-      if (area && area !== 'ALL' && c.area !== area) return false;
-      if (useGroupFilter) return enabledGroups.indexOf(c.group) !== -1;
-      return true;
-    });
+    var useGroup = !showAreaPrefix && Array.isArray(enabledGroups) && enabledGroups.length > 0;
+    var groups = {}, groupOrder = [];
 
-    var groups = {};
-    filtered.forEach(function(c) {
-      var gLabel = showAreaPrefix && c.area && c.area !== '共通' && c.area !== c.group
-        ? (c.area + '｜' + (c.group || 'その他')) : (c.group || 'その他');
-      if (!groups[gLabel]) groups[gLabel] = [];
+    list.forEach(function(c) {
+      if (!isOpenedBy(c, refDateStr)) return;
+      if (c.area !== '共通') {
+        if (area && area !== 'ALL' && c.area !== area) return;
+        if (useGroup && enabledGroups.indexOf(c.group) === -1) return;
+      }
+      var gLabel = showAreaPrefix && c.area && c.area !== '共通' && c.area !== c.group ? (c.area + '｜' + (c.group || 'その他')) : (c.group || 'その他');
+      if (!groups[gLabel]) { groups[gLabel] = []; groupOrder.push(gLabel); }
       groups[gLabel].push(c);
     });
 
     var html = placeholderText !== undefined ? '<option value="">' + esc_(placeholderText) + '</option>' : '';
-    Object.keys(groups).forEach(function(gName) {
-      html += '<optgroup label="' + esc_(gName) + '">';
-      groups[gName].forEach(function(c) {
-        var sel = c.base === selectedValue ? 'selected' : '';
-        html += '<option value="' + esc_(c.base) + '" ' + sel + '>' + esc_(c.base) + '</option>';
-      });
-      html += '</optgroup>';
+    groupOrder.forEach(function(gName) {
+      html += '<optgroup label="' + esc_(gName) + '">' + groups[gName].map(function(c) {
+        return '<option value="' + esc_(c.base) + '" ' + (c.base === resolvedSel ? 'selected' : '') + '>' + esc_(c.base) + '</option>';
+      }).join('') + '</optgroup>';
     });
     return html;
-  }
-
-  function getClinicMeta(clinicsMaster, baseName) {
-    var clean = String(baseName || '').replace(/^キャップスクリニック/, '').replace(/内科$/, '').trim();
-    return (clinicsMaster || []).find(function(c) { return c.base === clean || c.base === baseName; }) ||
-      { base: clean || baseName, area: '', group: '', subjs: ['小児科'], openDate: '', closeHour: 21 };
   }
 
   function getVacancyInfo(clinicsMaster, busyShifts, baseName, day, joinDateStr, ignoreParttime, mySlots, specialty) {
     var meta = getClinicMeta(clinicsMaster, baseName);
     if (!isOpenedBy(meta, joinDateStr)) return { availText: '', busyList: [], isUnopened: true };
 
-    var closeH = meta.closeHour || 21;
+    var closeH = meta.closeHour || 21, targetSubj = specialty || '小児科';
     var isMultiSubj = Array.isArray(meta.subjs) && meta.subjs.length > 1;
-    var targetSubj = specialty || '小児科';
     var avail = [];
     for (var h = 9; h < closeH; h++) { if (h !== 13 && h !== 14) avail.push(h); }
 
@@ -170,16 +184,11 @@ var ClinicHelper = (function () {
     var joinTime = joinDateStr ? new Date(joinDateStr).getTime() : null;
 
     var busy = (busyShifts || []).filter(function(b) {
-      if (effYear && String(b.year) !== effYear) return false;
-      if (b.base !== meta.base || b.day !== day) return false;
-      if (isMultiSubj && b.subj && b.subj !== targetSubj) return false;
-      if (ignoreParttime && b.isParttime) return false;
+      if ((effYear && String(b.year) !== effYear) || b.base !== meta.base || b.day !== day) return false;
+      if ((isMultiSubj && b.subj && b.subj !== targetSubj) || (ignoreParttime && b.isParttime)) return false;
       if (joinTime) {
         if (b.retireDate && new Date(b.retireDate).getTime() < joinTime) return false;
-        if (b.shiftEnd) {
-          var ed = new Date(b.shiftEnd); ed.setDate(ed.getDate() + 15);
-          if (ed.getTime() < joinTime) return false;
-        }
+        if (b.shiftEnd) { var ed = new Date(b.shiftEnd); ed.setDate(ed.getDate() + 15); if (ed.getTime() < joinTime) return false; }
       }
       return true;
     });
@@ -189,7 +198,6 @@ var ClinicHelper = (function () {
       var sh = parseInt(String(s.start).split(':')[0], 10), eh = parseInt(String(s.end).split(':')[0], 10);
       avail = avail.filter(function(h) { return h < sh || h >= eh; });
     });
-
     if (!avail.length) return { availText: '', busyList: busy };
 
     var blocks = [], curS = avail[0], prev = avail[0];
@@ -203,16 +211,10 @@ var ClinicHelper = (function () {
   }
 
   return {
-    isOpenedBy: isOpenedBy,
-    getGroupStyleVars: getGroupStyleVars,
-    sortClinics: sortClinics,
-    extractAreas: extractAreas,
-    extractAreasWithCount: extractAreasWithCount,
-    extractGroupsByArea: extractGroupsByArea,
-    getFilteredClinics: getFilteredClinics,
-    buildGroupedOptionsHtml: buildGroupedOptionsHtml,
-    getClinicMeta: getClinicMeta,
-    getVacancyInfo: getVacancyInfo
+    getRegionRank: getRegionRank, isOpenedBy: isOpenedBy, getGroupStyleVars: getGroupStyleVars, sortClinics: sortClinics,
+    extractAreas: extractAreas, extractAreasWithCount: extractAreasWithCount, extractGroupsByArea: extractGroupsByArea,
+    getFilteredClinics: getFilteredClinics, buildGroupedOptionsHtml: buildGroupedOptionsHtml,
+    getClinicMeta: getClinicMeta, getVacancyInfo: getVacancyInfo
   };
 })();
 </script>

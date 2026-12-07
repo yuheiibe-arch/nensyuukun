@@ -1,0 +1,176 @@
+<script>
+/**
+ * ============================================================================
+ * js_shift_parser.html : 契約シフト文字列解析・期中変更分割・重複統合モジュール
+ * 設計鉄則             : 1ファイル145行以内 / 3期間変更(112h)や2期間変更(73h)を完全防止
+ * ============================================================================
+ */
+var ShiftParser = (function () {
+  function toM_(t) {
+    var m = String(t || '').match(/^(\d{1,2}):(\d{2})$/);
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  }
+
+  function fmtM_(m) {
+    return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + Math.round(m % 60)).slice(-2);
+  }
+
+  /**
+   * 期中変更（2期間・3期間記載）から最新の適用期間ブロックのみを抽出する
+   * - 日付範囲見出し（2026/04/01～、10/1～、12月から、2026年10月以降 等）および同行記載に対応
+   * - 見出し書式が特殊な場合でも「祝日・年末年始」フッター直後の次ブロック開始を自動検知
+   */
+  function extractActivePeriodText(rawText) {
+    var txt = String(rawText || '');
+    if (!txt.trim()) return '';
+
+    // 同一行に「2026/10/01～2027/03/31 【拠点】...」と書かれている場合は見出しの直後で改行分離
+    var preSplit = txt.replace(
+      /((?:20\d{2}[\/\-年])?\d{1,2}[\/\-月]\d{1,2}日?\s*[～〜~\-ー－]\s*(?:20\d{2}[\/\-年])?\d{1,2}[\/\-月]\d{1,2}日?)\s*(?=【|毎週|[月火水木金土日]曜)/g,
+      '$1\n'
+    );
+
+    var blocks = [{ lines: [], shiftCount: 0, closedByFooter: false }];
+    var footerCondLine = '';
+
+    preSplit.split(/\r?\n/).forEach(function(rawLine) {
+      var line = rawLine.trim();
+      var cur = blocks[blocks.length - 1];
+      if (!line) { cur.lines.push(rawLine); return; }
+
+      var normL = line.normalize('NFKC');
+      if (/祝日.*年末年始|年末年始.*祝日/.test(normL)) {
+        footerCondLine = rawLine;
+        cur.lines.push(rawLine);
+        if (cur.shiftCount > 0) cur.closedByFooter = true;
+        return;
+      }
+
+      var lineForClock = normL.replace(/[\(（]\s*休憩[^\)）]*[\)）]/g, '');
+      var hasClock = /\d{1,2}:\d{2}\s*[～〜~\-ー－]\s*\d{1,2}:\d{2}/.test(lineForClock);
+      var isPeriodHdr = !hasClock && (
+        /(?:20\d{2}[\/\-年])?\s*\d{1,2}[\/\-月]\d{1,2}日?\s*(?:[\(（][月火水木金土日][\)）])?\s*[～〜~\-ー－]/.test(normL) ||
+        /(?:20\d{2}[\/\-年])?\s*\d{1,2}(?:[\/\-月]\d{1,2}日?|月)\s*(?:以降|より|から|〜|～|~)/.test(normL) ||
+        /^[■▼●①②③④⑴⑵⑶]\s*(?:前半|後半|第?\d期間|20\d{2}|\d{1,2}月|\d{1,2}\/\d{1,2})/.test(normL)
+      );
+
+      if ((isPeriodHdr || cur.closedByFooter) && cur.shiftCount > 0) {
+        blocks.push({ lines: [rawLine], shiftCount: hasClock ? 1 : 0, closedByFooter: false });
+        return;
+      }
+      cur.lines.push(rawLine);
+      if (hasClock) cur.shiftCount++;
+    });
+
+    var valid = blocks.filter(function(b) { return b.shiftCount > 0; });
+    if (valid.length <= 1) return txt;
+
+    var joined = valid[valid.length - 1].lines.join('\n').trim();
+    if (footerCondLine && !/祝日.*年末年始|年末年始.*祝日/.test(joined.normalize('NFKC'))) {
+      joined += '\n\n' + footerCondLine.trim();
+    }
+    return joined;
+  }
+
+  /** 同一曜日の重複時間帯（交互勤務や二重行）を1週あたり実働分の和集合へ統合 */
+  function sanitizeSlotsForCalc(shiftSlots) {
+    var list = shiftSlots || [];
+    if (list.length <= 1) return list;
+
+    var byDay = {};
+    list.forEach(function(s) {
+      var d = s && s.day, sm = toM_(s && s.start), em = toM_(s && s.end);
+      if (!d || sm === null || em === null || em <= sm) return;
+      var deduct = s.deductBreak !== false;
+      var wgt = (s.weight !== undefined && s.weight > 0) ? Number(s.weight) : 1.0;
+      if (!byDay[d]) byDay[d] = [];
+      if (deduct && sm < 900 && em > 780) {
+        if (sm < 780) byDay[d].push([sm, Math.min(em, 780), s.clinic || '', wgt]);
+        if (em > 900) byDay[d].push([Math.max(sm, 900), em, s.clinic || '', wgt]);
+      } else {
+        byDay[d].push([sm, em, s.clinic || '', wgt]);
+      }
+    });
+
+    var out = [];
+    ['月', '火', '水', '木', '金', '土', '日'].forEach(function(d) {
+      var ivs = byDay[d];
+      if (!ivs || !ivs.length) return;
+      ivs.sort(function(a, b) { return (a[0] - b[0]) || (a[1] - b[1]); });
+      var merged = [ivs[0].slice()];
+      for (var i = 1; i < ivs.length; i++) {
+        var cur = ivs[i], last = merged[merged.length - 1];
+        if (cur[0] < last[1]) {
+          last[1] = Math.max(last[1], cur[1]);
+          last[3] = Math.min(1.0, last[3] + cur[3]);
+        } else if (cur[0] === last[1] && cur[3] === last[3]) {
+          last[1] = cur[1];
+        } else {
+          merged.push(cur.slice());
+        }
+      }
+      merged.forEach(function(iv) {
+        var dur = iv[3] < 1.0 ? Math.round((iv[1] - iv[0]) * iv[3]) : (iv[1] - iv[0]);
+        if (dur > 0) out.push({ day: d, clinic: iv[2], start: fmtM_(iv[0]), end: fmtM_(iv[0] + dur), deductBreak: false });
+      });
+    });
+    return out;
+  }
+
+  /** 勤務備考テキストから最新期間のシフト枠配列を生成（曜日逆行による期間境界も自動検出） */
+  function parseContractShiftSlots(rawText, defaultClinic, clinicsMaster) {
+    var activeTxt = extractActivePeriodText(rawText);
+    var resolveName = function(nm) {
+      return (typeof ClinicHelper !== 'undefined' && nm) ? ClinicHelper.getClinicMeta(clinicsMaster, nm).base : (nm || '');
+    };
+    var defBase = resolveName(defaultClinic);
+    var DOW_IDX = { '月': 1, '火': 2, '水': 3, '木': 4, '金': 5, '土': 6, '日': 7 };
+    var rawSlots = [], lastClinic = defBase, maxDowSeen = 0;
+
+    String(activeTxt || '').split(/\r?\n/).forEach(function(rawLine) {
+      var line = rawLine.normalize('NFKC').trim();
+      if (!line) return;
+      var cm = line.match(/【([^】]+)】/);
+      if (cm) lastClinic = resolveName(cm[1]);
+
+      var forTime = line
+        .replace(/20\d{2}[\/\-年]\d{1,2}[\/\-月]\d{1,2}日?(?:[\(（][月火水木金土日][\)）])?/g, '')
+        .replace(/[\(（]\s*休憩[^\)）]*[\)）]/g, '');
+      var tm = forTime.match(/(\d{1,2}):(\d{2})\s*[～〜~\-ー－]\s*(\d{1,2}):(\d{2})/);
+      if (!tm) return;
+
+      var sStr = ('0' + tm[1]).slice(-2) + ':' + tm[2], eStr = ('0' + tm[3]).slice(-2) + ':' + tm[4];
+      var before = forTime.slice(0, tm.index)
+        .replace(/【[^】]+】/g, '')
+        .replace(/(祝日|祭日|休日|平日|終日|全日|半日|同日|翌日|本日|初日|末日)/g, '')
+        .replace(/([月火水木金土日])曜日?/g, '$1');
+      var dows = (before.match(/[月火水木金土日]/g) || []).filter(function(v, i, a) { return a.indexOf(v) === i; });
+      if (!dows.length) return;
+
+      var noBreak = /休憩なし|休憩無/.test(line);
+      var isAlt = /(隔週|第\s*[1-5]\s*[・､,、]\s*[1-5]|月\s*2\s*回)/.test(line);
+
+      // 万が一見出し無しで2期間が縦に並んでいる場合（月〜土まで出た後に再び月・火に戻る場合）、新期間としてリセット
+      var firstDowNum = DOW_IDX[dows[0]] || 0;
+      if (!isAlt && rawSlots.length >= 3 && firstDowNum > 0 && firstDowNum < maxDowSeen) {
+        rawSlots = [];
+        maxDowSeen = 0;
+      }
+
+      dows.forEach(function(d) {
+        if ((DOW_IDX[d] || 0) > maxDowSeen) maxDowSeen = DOW_IDX[d];
+        var dup = rawSlots.find(function(ex) { return ex.day === d && ex.start === sStr && ex.end === eStr; });
+        if (dup) dup.weight = Math.min(1.0, (dup.weight || 1.0) + (isAlt ? 0.5 : 1.0));
+        else rawSlots.push({ day: d, clinic: lastClinic || defBase, start: sStr, end: eStr, deductBreak: !noBreak, weight: isAlt ? 0.5 : 1.0 });
+      });
+    });
+    return sanitizeSlotsForCalc(rawSlots);
+  }
+
+  return {
+    extractActivePeriodText: extractActivePeriodText,
+    sanitizeSlotsForCalc: sanitizeSlotsForCalc,
+    parseContractShiftSlots: parseContractShiftSlots
+  };
+})();
+</script>
