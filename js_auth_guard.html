@@ -1,0 +1,163 @@
+<script>
+/**
+ * ============================================================================
+ * js_auth_guard.html : 「既存常勤」「一括計算」タブ暗証番号ロック制御（単一責務）
+ * 設計鉄則           : 1ファイル145行以内 / 認識中アカウント表示で設定漏れを即特定
+ * ============================================================================
+ */
+var AuthGuard = (function () {
+  var PROTECTED_MODES = { exist: true, bulk: true };
+  var SESSION_KEY = 'nenshu_pin_token_v1';
+  var pendingMode = null;
+
+  function isProtectedMode_(modeKey) {
+    return !!PROTECTED_MODES[modeKey];
+  }
+
+  function isUnlocked() {
+    if (typeof AppStore === 'undefined') return false;
+    return !!(AppStore.state.authExempt || AppStore.state.authUnlocked);
+  }
+
+  function syncTabLockIcons() {
+    var unlocked = isUnlocked();
+    document.querySelectorAll('.mode-tab').forEach(function (btn) {
+      var m = btn.dataset.mode;
+      if (!isProtectedMode_(m)) return;
+      var baseText = btn.getAttribute('data-base-text');
+      if (!baseText) {
+        baseText = btn.textContent.replace(/^🔒\s*/, '').trim();
+        btn.setAttribute('data-base-text', baseText);
+      }
+      btn.textContent = unlocked ? baseText : ('🔒 ' + baseText);
+    });
+
+    var lockBtn = document.getElementById('btnRelockApp');
+    if (lockBtn) {
+      lockBtn.style.display = (!AppStore.state.authExempt && AppStore.state.authUnlocked) ? 'inline-flex' : 'none';
+    }
+  }
+
+  function openPinModal_(targetMode) {
+    pendingMode = targetMode;
+    var modal = document.getElementById('pinLockModal');
+    var inp = document.getElementById('pinLockInput');
+    var err = document.getElementById('pinLockErr');
+    if (!modal || !inp) return;
+
+    inp.value = '';
+    if (err) {
+      var curMail = (typeof AppStore !== 'undefined' && AppStore.state.userEmail) ? AppStore.state.userEmail : '';
+      err.style.color = '#64748B';
+      err.textContent = curMail
+        ? ('現在のアクセス: ' + curMail)
+        : '※アカウント未取得（デプロイ設定「アクセスしているユーザーとして実行」を確認）';
+    }
+    modal.style.display = 'flex';
+    setTimeout(function () { inp.focus(); }, 40);
+  }
+
+  function closePinModal_() {
+    pendingMode = null;
+    var modal = document.getElementById('pinLockModal');
+    var inp = document.getElementById('pinLockInput');
+    if (inp) inp.value = '';
+    if (modal) modal.style.display = 'none';
+  }
+
+  function submitPin_() {
+    var inp = document.getElementById('pinLockInput');
+    var err = document.getElementById('pinLockErr');
+    var btn = document.getElementById('pinCommitBtn');
+    if (!inp) return;
+
+    var pin = String(inp.value || '').normalize('NFKC').trim();
+    if (!pin) {
+      if (err) { err.style.color = '#DC2626'; err.textContent = '暗証番号を入力してください'; }
+      inp.focus();
+      return;
+    }
+
+    if (btn) { btn.disabled = true; btn.textContent = '照合中...'; }
+    if (err) err.textContent = '';
+
+    AppStore.runGas('verifyProtectedTabPin', pin).then(function (res) {
+      if (!res || !res.ok) {
+        if (err) { err.style.color = '#DC2626'; err.textContent = '暗証番号が正しくありません'; }
+        inp.select();
+        return;
+      }
+      var nextMode = pendingMode;
+      AppStore.setPinToken(pin);
+      try { sessionStorage.setItem(SESSION_KEY, pin); } catch (e) {}
+      closePinModal_();
+      syncTabLockIcons();
+
+      return AppStore.refreshAllData().then(function () {
+        syncTabLockIcons();
+        if (nextMode) AppStore.switchModeDirect(nextMode);
+        AppStore.showToast('ロックを解除しました');
+      });
+    }).catch(function (e) {
+      if (err) { err.style.color = '#DC2626'; err.textContent = '通信エラー: ' + (e.message || e); }
+    }).finally(function () {
+      if (btn) { btn.disabled = false; btn.textContent = '解除して開く'; }
+    });
+  }
+
+  function relockManual_() {
+    try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
+    AppStore.clearPinAuth();
+    AppStore.switchModeDirect('new');
+    syncTabLockIcons();
+    AppStore.showToast('保護タブをロックしました');
+  }
+
+  function guardSwitchMode(modeKey) {
+    if (!isProtectedMode_(modeKey) || isUnlocked()) {
+      AppStore.switchModeDirect(modeKey);
+      return;
+    }
+    openPinModal_(modeKey);
+  }
+
+  function init_() {
+    try {
+      var savedPin = sessionStorage.getItem(SESSION_KEY);
+      if (savedPin) AppStore.setPinToken(savedPin, true);
+    } catch (e) {}
+
+    var cBtn = document.getElementById('pinCommitBtn');
+    var xBtn = document.getElementById('pinCloseBtn');
+    var kBtn = document.getElementById('pinCancelBtn');
+    var rBtn = document.getElementById('btnRelockApp');
+    var inp = document.getElementById('pinLockInput');
+    var modal = document.getElementById('pinLockModal');
+
+    if (cBtn) cBtn.addEventListener('click', submitPin_);
+    if (xBtn) xBtn.addEventListener('click', closePinModal_);
+    if (kBtn) kBtn.addEventListener('click', closePinModal_);
+    if (rBtn) rBtn.addEventListener('click', relockManual_);
+    if (inp) {
+      inp.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); submitPin_(); }
+        if (e.key === 'Escape') closePinModal_();
+      });
+    }
+    if (modal) {
+      modal.addEventListener('click', function (e) { if (e.target.id === 'pinLockModal') closePinModal_(); });
+    }
+
+    AppStore.onDataReady(syncTabLockIcons);
+    syncTabLockIcons();
+  }
+
+  if (typeof AppStore !== 'undefined' && AppStore.onDomReady) {
+    AppStore.onDomReady(init_);
+  } else {
+    document.addEventListener('DOMContentLoaded', init_);
+  }
+
+  return { guardSwitchMode: guardSwitchMode, isUnlocked: isUnlocked, syncTabLockIcons: syncTabLockIcons };
+})();
+</script>

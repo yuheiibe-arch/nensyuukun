@@ -1,22 +1,25 @@
 /**
  * ============================================================================
- * 06_WebAppRouter.gs : Webアプリ配信・タグ完全正規化・年度動的判定
+ * 06_WebAppRouter.gs : Webアプリ配信（ファビコン対応）・権限連動データ配信
  * 対象システム       : 年収くん（常勤医師 年収計算・契約管理システム）
- * 設計鉄則           : 1ファイル300行以内 / タグ重複・欠落完全ガード
+ * 設計鉄則           : 1ファイル160行以内 / 未解除時は既存常勤・評価データを一切返さない
  * ============================================================================
  */
 
 function doGet(e) {
-  return HtmlService.createTemplateFromFile('index')
+  const out = HtmlService.createTemplateFromFile('index')
     .evaluate()
     .setTitle('年収くん')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover');
+
+  const favUrl = (typeof resolveAppFaviconUrl === 'function') ? resolveAppFaviconUrl() : '';
+  if (favUrl) {
+    try { out.setFaviconUrl(favUrl); } catch (err) {}
+  }
+  return out;
 }
 
-/**
- * CSS/JSパーツファイルを安全に読み込む（タグ欠落・二重貼り付けを両方自動正規化）
- */
 function include(filename) {
   let content = HtmlService.createHtmlOutputFromFile(filename).getContent().trim();
   if (filename.indexOf('js_') === 0) {
@@ -30,7 +33,6 @@ function include(filename) {
   return content;
 }
 
-/** スプレッドシート内の「20XX年度」シート一覧と現在年月から対象年度を動的決定 */
 function detectActiveFiscalYears_() {
   const now = new Date();
   const curMonth = now.getMonth() + 1;
@@ -58,12 +60,20 @@ function detectActiveFiscalYears_() {
   };
 }
 
-/** フロントエンド起動用の一括データ取得 */
-function getAppBootstrapData(optTargetYear) {
+/**
+ * フロントエンド起動用の一括データ取得
+ * ※ 除外アカウント または 暗証番号解除済(optPinToken一致) の場合のみ既存常勤・評価台帳を配信する
+ */
+function getAppBootstrapData(optTargetYear, optPinToken) {
   const errors = [];
   const fyInfo = detectActiveFiscalYears_();
   const targetYear = Number(optTargetYear) || fyInfo.targetYear;
   const prevYear = targetYear - 1;
+
+  const authStatus = (typeof getCurrentUserAuthStatus === 'function')
+    ? getCurrentUserAuthStatus()
+    : { email: '', isExempt: false, unlocked: false };
+  const canReadProtected = authStatus.isExempt || (typeof isProtectedAccessAllowed_ === 'function' && isProtectedAccessAllowed_(optPinToken));
 
   let clinics = [];
   let busyShifts = [];
@@ -73,14 +83,22 @@ function getAppBootstrapData(optTargetYear) {
 
   try { clinics = getClinicsMaster(); } catch (e) { errors.push('拠点: ' + e.message); }
   try { busyShifts = getBusyShiftsData(); } catch (e) { errors.push('空き枠解析: ' + e.message); }
-  try { prevContracts = loadYearContracts(prevYear); } catch (e) { errors.push(prevYear + '年度シート: ' + e.message); }
-  try { targetContracts = loadYearContracts(targetYear); } catch (e) { errors.push(targetYear + '年度シート: ' + e.message); }
-  try { prevRefMap = getPreviousYearReferenceMap(targetYear, prevContracts); } catch (e) { errors.push('前年参照: ' + e.message); }
+
+  if (canReadProtected) {
+    try { prevContracts = loadYearContracts(prevYear); } catch (e) { errors.push(prevYear + '年度シート: ' + e.message); }
+    try { targetContracts = loadYearContracts(targetYear); } catch (e) { errors.push(targetYear + '年度シート: ' + e.message); }
+    try { prevRefMap = getPreviousYearReferenceMap(targetYear, prevContracts); } catch (e) { errors.push('前年参照: ' + e.message); }
+  }
 
   return JSON.parse(JSON.stringify({
     fiscalYear: targetYear,
     prevFiscalYear: prevYear,
     availableYears: fyInfo.availableYears,
+    auth: {
+      email: authStatus.email,
+      isExempt: authStatus.isExempt,
+      unlocked: canReadProtected
+    },
     clinics: clinics,
     busyShifts: busyShifts,
     contractsPrev: prevContracts,

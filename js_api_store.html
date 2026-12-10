@@ -1,8 +1,8 @@
 <script>
 /**
  * ============================================================================
- * js_api_store.html : GAS通信・ClinicHelper / ShiftParser 統合データストア
- * 設計鉄則          : 1ファイル185行以内 / 分割された2モジュールをクリーンに仲介
+ * js_api_store.html : GAS通信・認証状態保持・ClinicHelper / ShiftParser 統合ストア
+ * 設計鉄則          : 1ファイル205行以内 / AuthGuard と連動して保護データを管理
  * ============================================================================
  */
 var AppStore = (function () {
@@ -13,8 +13,11 @@ var AppStore = (function () {
   }
 
   var initFy = detectDefaultFiscalYear_();
+  var _pinToken = '';
+
   var state = {
     fiscalYear: initFy, prevFiscalYear: initFy - 1, isSyncing: true, activeMode: 'new',
+    userEmail: '', authExempt: false, authUnlocked: false,
     contracts2026: [], contracts2027: [], busyShifts: [],
     prevRefMap: { byMedNo: {}, byNormName: {} }, clinicsMaster: [], clinicList: [], listeners: []
   };
@@ -23,6 +26,21 @@ var AppStore = (function () {
   function getDefaultDates() {
     var fy = getActiveFiscalYear();
     return { fiscalYear: fy, prevFiscalYear: fy - 1, startDate: fy + '-04-01', endDate: (fy + 1) + '-03-31', midDate: fy + '-07-01' };
+  }
+
+  function setPinToken(pin, silent) {
+    _pinToken = String(pin || '').trim();
+    if (!silent && _pinToken) state.authUnlocked = true;
+  }
+
+  function clearPinAuth() {
+    _pinToken = '';
+    if (!state.authExempt) {
+      state.authUnlocked = false;
+      state.contracts2026 = [];
+      state.contracts2027 = [];
+      state.prevRefMap = { byMedNo: {}, byNormName: {} };
+    }
   }
 
   function onDomReady(fn) {
@@ -134,11 +152,16 @@ var AppStore = (function () {
     var badge = document.getElementById('fyBadge');
     state.isSyncing = true;
     if (badge) badge.textContent = 'マスタ同期中...';
-    return runGas('getAppBootstrapData').then(function(boot) {
+    return runGas('getAppBootstrapData', null, _pinToken).then(function(boot) {
       state.isSyncing = false;
       if (boot) {
         if (boot.fiscalYear) state.fiscalYear = Number(boot.fiscalYear);
         if (boot.prevFiscalYear) state.prevFiscalYear = Number(boot.prevFiscalYear);
+        if (boot.auth) {
+          state.userEmail = boot.auth.email || '';
+          state.authExempt = !!boot.auth.isExempt;
+          state.authUnlocked = !!boot.auth.unlocked;
+        }
         state.clinicsMaster = ClinicHelper.sortClinics(boot.clinics || []);
         state.clinicList = state.clinicsMaster.map(function(c) { return c.base; });
         state.busyShifts = boot.busyShifts || [];
@@ -157,7 +180,7 @@ var AppStore = (function () {
     });
   }
 
-  function switchMode(modeKey) {
+  function switchModeDirect(modeKey) {
     state.activeMode = modeKey;
     document.querySelectorAll('.mode-tab').forEach(function(btn) {
       var active = btn.dataset.mode === modeKey;
@@ -166,6 +189,14 @@ var AppStore = (function () {
     });
     document.querySelectorAll('.mode-view').forEach(function(sec) { sec.classList.toggle('is-active', sec.id === 'view-' + modeKey); });
     notifyDataReady();
+  }
+
+  function switchMode(modeKey) {
+    if (typeof AuthGuard !== 'undefined' && AuthGuard.guardSwitchMode) {
+      AuthGuard.guardSwitchMode(modeKey);
+    } else {
+      switchModeDirect(modeKey);
+    }
   }
 
   onDomReady(function() {
@@ -182,8 +213,9 @@ var AppStore = (function () {
 
   return {
     state: state, getActiveFiscalYear: getActiveFiscalYear, getDefaultDates: getDefaultDates,
+    setPinToken: setPinToken, clearPinAuth: clearPinAuth,
     onDomReady: onDomReady, runGas: runGas, showToast: showToast, fmtYen: fmtYen, escHtml: escHtml,
-    onDataReady: onDataReady, refreshAllData: refreshAllData, switchMode: switchMode,
+    onDataReady: onDataReady, refreshAllData: refreshAllData, switchMode: switchMode, switchModeDirect: switchModeDirect,
     isClinicOpenOn: function(base, dStr) { return ClinicHelper.isOpenedBy(ClinicHelper.getClinicMeta(state.clinicsMaster, base), dStr); },
     getAreas: function(dStr) { return ClinicHelper.extractAreas(state.clinicsMaster, dStr); },
     getAreasWithCount: function(dStr) { return ClinicHelper.extractAreasWithCount(state.clinicsMaster, dStr); },

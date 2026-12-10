@@ -2,7 +2,7 @@
  * ============================================================================
  * 01_Config.gs : システム設定・シート初期構築・動的URL解決・共通書式モジュール
  * 対象システム : 年収くん（常勤医師 年収計算・契約管理システム）
- * 設計鉄則     : 1ファイル300行以内 / 全シート書き込み時は強制「左詰め」統一
+ * 設計鉄則     : 1ファイル190行以内 / 全シート書き込み時は強制「左詰め」統一
  * ============================================================================
  */
 
@@ -14,6 +14,7 @@ const APP_CONST = {
   FONT_FAMILY: 'BIZ UDPGothic',
   SHEETS: {
     SETTINGS: '設定',
+    EXEMPT: '除外アカウント',
     FY2026: '2026年度',
     FY2027: '2027年度',
     HISTORY: '契約履歴ログ',
@@ -34,7 +35,7 @@ const YEAR_SHEET_HEADERS = [
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('🌸 年収くん管理')
-    .addItem('① 初期シート・設定タブを整備する', 'setupInitialSheets')
+    .addItem('① 初期シート・設定・除外アカウントを整備する', 'setupInitialSheets')
     .addSeparator()
     .addItem('② テスト：先頭1名の年収計算PDFを生成', 'testGenerateSinglePdf')
     .addItem('③ 2026年度の年収計算PDFを一括出力', 'exportAll2026Pdfs')
@@ -111,7 +112,8 @@ function setupInitialSheets() {
     ['医師情報_非常勤', '定期非常勤2026年度', 'https://docs.google.com/spreadsheets/d/1aEjphEv_63SeWQmwiOy9sx7IrMfawU01sHbKd_Ki4iA/edit#gid=735145190', '定期非常勤・常勤転換比較'],
     ['卒後年収設定', '卒後年収', 'https://docs.google.com/spreadsheets/d/1YpQ2cbK-oz2XQ3u34sNL8haJ6IMyq7lpWcdJondO0LY/edit#gid=1954206256', '初年度基本時給テーブル'],
     ['時給・拠点マスタ', '拠点名', 'https://docs.google.com/spreadsheets/d/14RbsDcv0nXfEwweki8-9cK3lQUg1XUuhozLNF9u2qAs/edit#gid=80595023', '拠点正規化・表記揺れ辞書'],
-    ['帳票出力フォルダ', '年収計算', 'https://drive.google.com/drive/folders/1FeM-jMuBTAWx7OTeTEtbkIP4RsuUUQJV', '配下の「年収計算 > YYYY年度」へPDFを上書き保存']
+    ['帳票出力フォルダ', '年収計算', 'https://drive.google.com/drive/folders/1FeM-jMuBTAWx7OTeTEtbkIP4RsuUUQJV', '配下の「年収計算 > YYYY年度」へPDFを上書き保存'],
+    ['ファビコンURL', '-', 'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f338.png', 'ブラウザタブのアイコン（末尾 .png または .ico の公開URL）']
   ];
 
   if (setSh.getLastRow() <= 1) {
@@ -124,6 +126,10 @@ function setupInitialSheets() {
   }
   styleHeaderRow_(setSh, 4);
   applyStandardLeftFormat(setSh);
+
+  if (typeof ensureExemptAccountsSheet_ === 'function') {
+    ensureExemptAccountsSheet_(ss);
+  }
 
   [APP_CONST.SHEETS.FY2026, APP_CONST.SHEETS.FY2027].forEach(name => {
     const sh = getOrCreateSheet_(ss, name);
