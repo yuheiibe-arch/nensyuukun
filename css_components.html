@@ -1,0 +1,319 @@
+<style>
+  /* ============================================================================
+   * css_components.html : モード別カラーテーマ・はみ出し＆改行崩れ完全防止スタイル
+   * ============================================================================ */
+
+  /* 1. グローバル読込プログレスバー＆ワークスペース待機オーバーレイ */
+  .g-load-bar {
+    position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 9999;
+    overflow: hidden; background: rgba(37, 99, 235, 0.12); opacity: 0; pointer-events: none; transition: opacity 0.2s ease;
+  }
+  .g-load-bar.is-active { opacity: 1; }
+  .g-load-bar::after {
+    content: ''; position: absolute; top: 0; bottom: 0; left: -40%; width: 40%;
+    background: linear-gradient(90deg, transparent, #2563EB, #06B6D4, transparent);
+    animation: gLoadSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+  @keyframes gLoadSlide {
+    0%   { left: -40%; width: 35%; }
+    50%  { width: 55%; }
+    100% { left: 100%; width: 35%; }
+  }
+  .g-load-overlay {
+    position: fixed; top: 52px; left: 0; right: 0; bottom: 0; z-index: 950;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(248, 250, 252, 0.74); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
+    opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.18s ease, visibility 0.18s ease;
+  }
+  .g-load-overlay.is-active { opacity: 1; visibility: visible; pointer-events: auto; }
+  .g-load-card {
+    background: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 14px; padding: 22px 28px;
+    min-width: 320px; max-width: 420px; box-shadow: 0 14px 34px rgba(15, 23, 42, 0.12);
+    display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px;
+  }
+  .g-load-spinner {
+    width: 34px; height: 34px; border-radius: 50%; border: 3px solid #DBEAFE;
+    border-top-color: #2563EB; border-right-color: #0891B2; animation: gSpin 0.75s linear infinite;
+  }
+  @keyframes gSpin { to { transform: rotate(360deg); } }
+  .spin-inline { display: inline-block; animation: gSpin 0.85s linear infinite; }
+  .g-load-title { font-size: 14px; font-weight: 700; color: #0F172A; }
+  .g-load-sub { font-size: 12px; color: #475569; line-height: 1.5; }
+  .g-load-meta { font-size: 11px; font-weight: 600; color: #2563EB; min-height: 15px; }
+
+  /* 2. 全モード共通：PDF出力ボタン直上の「ドライブ保存選択カード」 */
+  .pdf-drive-opt-card {
+    border: 1.5px solid #A7F3D0; background: #ECFDF5; border-radius: 9px;
+    padding: 9px 11px; margin-bottom: 10px; transition: all 0.16s ease;
+  }
+  .pdf-drive-opt-card.is-off { border-color: #CBD5E1; background: #F8FAFC; }
+  .pdf-drive-opt-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; user-select: none;
+  }
+  .pdf-drive-opt-lbl {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700;
+    color: #0F172A; cursor: pointer; white-space: nowrap;
+  }
+  .pdf-drive-opt-lbl input[type="checkbox"] {
+    width: 15px; height: 15px; accent-color: #059669; cursor: pointer; margin: 0; flex-shrink: 0;
+  }
+  .pdf-drive-opt-badge {
+    font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+    background: #059669; color: #FFFFFF; white-space: nowrap; flex-shrink: 0;
+  }
+  .pdf-drive-opt-card.is-off .pdf-drive-opt-badge { background: #64748B; color: #FFFFFF; }
+  .pdf-drive-opt-desc {
+    font-size: 10.5px; color: #047857; margin-top: 4px; padding-left: 21px;
+    line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .pdf-drive-opt-card.is-off .pdf-drive-opt-desc { color: #64748B; }
+
+  .mid-commit-btn {
+    width: 100%; padding: 11px 10px; font-size: 12.5px; font-weight: 700;
+    background: #EA580C !important; border-color: #EA580C !important;
+    white-space: nowrap; text-align: center; justify-content: center;
+  }
+  .mid-commit-btn:hover { background: #C2410C !important; border-color: #C2410C !important; }
+  .bulk-drive-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 8px;
+    border: 1.5px solid #6EE7B7; background: #ECFDF5; font-size: 11.5px; font-weight: 700;
+    color: #065F46; cursor: pointer; user-select: none; white-space: nowrap;
+  }
+  .bulk-drive-pill.is-off { border-color: #CBD5E1; background: #F8FAFC; color: #475569; }
+  .bulk-drive-pill input { width: 14px; height: 14px; accent-color: #059669; margin: 0; cursor: pointer; }
+
+  /* 3. 既存常勤：3ペインのはみ出し完全防止 ＆ モード切替テーマ */
+  #view-exist .cockpit-3pane > * { min-width: 0; }
+  #view-exist .card { overflow: hidden; }
+
+  .exist-doc-picker-row {
+    display: flex; align-items: center; gap: 5px; width: 100%; margin-bottom: 6px;
+  }
+  .exist-doc-picker-row select {
+    flex: 1 1 0%; min-width: 0; width: 100%; padding: 7px 8px;
+    border-radius: 7px; border: 1px solid var(--border-strong); font-weight: 700;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .exist-nav-arrow {
+    flex: 0 0 32px; width: 32px; height: 34px; padding: 0 !important;
+    display: inline-flex; align-items: center; justify-content: center; font-weight: 700;
+  }
+
+  .exist-theme-shell {
+    border-radius: 14px; padding: 12px; box-sizing: border-box; max-width: 100%;
+    transition: background 0.22s ease, border-color 0.22s ease;
+  }
+  .exist-mode-switcher {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px;
+  }
+  .exist-mode-card-btn {
+    display: flex; align-items: center; gap: 11px; padding: 11px 15px; border-radius: 11px;
+    border: 2px solid #CBD5E1; background: #FFFFFF; text-align: left; cursor: pointer;
+    min-width: 0; transition: all 0.16s ease;
+  }
+  .exist-mode-card-btn:hover { border-color: #94A3B8; }
+  .exist-mode-ico {
+    width: 36px; height: 36px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 18px; background: #F1F5F9; flex-shrink: 0;
+  }
+  .exist-mode-txt { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+  .exist-mode-txt b { font-size: 13.5px; color: #0F172A; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .exist-mode-txt small { font-size: 11px; color: #64748B; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .exist-mode-pill {
+    font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+    background: #F1F5F9; color: #64748B; white-space: nowrap; flex-shrink: 0;
+  }
+
+  /* ▼ 通常改定モード（ロイヤルブルー＆ネイビー基調） ▼ */
+  #view-exist[data-opmode="normal"] .exist-theme-shell {
+    background: linear-gradient(180deg, #EFF6FF 0%, #F1F5F9 100%); border: 1.5px solid #BFDBFE;
+  }
+  #view-exist[data-opmode="normal"] .exist-mode-card-btn[data-opmode="normal"] {
+    border-color: #2563EB; background: #EFF6FF; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.14);
+  }
+  #view-exist[data-opmode="normal"] .exist-mode-card-btn[data-opmode="normal"] .exist-mode-ico,
+  #view-exist[data-opmode="normal"] .exist-mode-card-btn[data-opmode="normal"] .exist-mode-pill {
+    background: #2563EB; color: #FFFFFF;
+  }
+  #view-exist[data-opmode="normal"] .cockpit-3pane .card { border-top: 3px solid #2563EB; }
+  #view-exist[data-opmode="normal"] .comp-hero {
+    background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%) !important;
+  }
+
+  /* ▼ 期中変更モード（ウォームアンバー＆テラコッタオレンジ基調） ▼ */
+  #view-exist[data-opmode="midchange"] .exist-theme-shell {
+    background: linear-gradient(180deg, #FEF3C7 0%, #FFF7ED 45%, #FFFBEB 100%); border: 2px solid #F59E0B;
+  }
+  #view-exist[data-opmode="midchange"] .exist-mode-card-btn[data-opmode="midchange"] {
+    border-color: #EA580C; background: #FFF7ED; box-shadow: 0 4px 14px rgba(234, 88, 12, 0.18);
+  }
+  #view-exist[data-opmode="midchange"] .exist-mode-card-btn[data-opmode="midchange"] .exist-mode-ico,
+  #view-exist[data-opmode="midchange"] .exist-mode-card-btn[data-opmode="midchange"] .exist-mode-pill {
+    background: #EA580C; color: #FFFFFF;
+  }
+  #view-exist[data-opmode="midchange"] .cockpit-3pane .card {
+    border-color: #FED7AA; border-top: 3.5px solid #EA580C; box-shadow: 0 6px 18px rgba(180, 83, 9, 0.06);
+  }
+  #view-exist[data-opmode="midchange"] .cockpit-3pane .card-head {
+    background: #FFFBEB; border-bottom-color: #FDE68A; flex-wrap: wrap; gap: 6px;
+  }
+  #view-exist[data-opmode="midchange"] .comp-hero {
+    background: linear-gradient(135deg, #7C2D12 0%, #B45309 60%, #D97706 100%) !important;
+  }
+
+  .mid-safety-strip {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px;
+    background: #FFFFFF; border: 1.5px solid #F59E0B; border-left: 5px solid #EA580C;
+    border-radius: 9px; padding: 8px 13px; margin-bottom: 12px; font-size: 11.5px; font-weight: 700; color: #9A3412;
+  }
+  .mid-step-badge {
+    display: inline-flex; align-items: center; font-size: 10px; font-weight: 800; letter-spacing: 0.04em;
+    padding: 2px 7px; border-radius: 5px; background: #EA580C; color: #FFFFFF; margin-right: 5px; white-space: nowrap;
+  }
+  .mid-area-lock-tag {
+    font-size: 10.5px; font-weight: 700; color: #7C2D12; background: #FFEDD5;
+    border: 1px solid #FDBA74; padding: 2px 8px; border-radius: 999px; white-space: nowrap; flex-shrink: 0;
+  }
+  #view-exist[data-opmode="normal"] .mid-area-lock-tag {
+    color: #1E40AF; background: #DBEAFE; border-color: #93C5FD;
+  }
+
+  /* 左ペイン：医師プロフィールサマリー（途中改行ゼロのピル構造） */
+  .mid-doc-summary-card {
+    background: #FFFDF7; border: 1px solid #FDE68A; border-left: 4px solid #D97706;
+    border-radius: 10px; padding: 11px 12px; margin-bottom: 10px;
+  }
+  .mid-meta-pills {
+    display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px;
+  }
+  .mid-meta-pill {
+    display: inline-flex; align-items: center; font-size: 11px; font-weight: 600;
+    color: #334155; background: #FFFFFF; border: 1px solid #E2E8F0;
+    padding: 2px 7px; border-radius: 5px; white-space: nowrap;
+  }
+  .mid-target-box {
+    margin-top: 9px; padding-top: 8px; border-top: 1px dashed #FCD34D;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .mid-target-lbl {
+    font-size: 10.5px; font-weight: 700; color: #78350F; white-space: nowrap;
+  }
+  .mid-target-val {
+    display: block; width: 100%; box-sizing: border-box; text-align: center;
+    font-size: 11.5px; font-weight: 700; color: #1D4ED8; background: #DBEAFE;
+    padding: 4px 8px; border-radius: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .mid-date-focus-box {
+    background: #FFF7ED; border: 1.5px solid #FB923C; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px;
+  }
+  .mid-date-focus-box label {
+    display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 2px 6px;
+    font-size: 12px; font-weight: 700; color: #9A3412; margin-bottom: 6px;
+  }
+  .mid-date-focus-box label span { font-weight: 600; font-size: 10px; color: #C2410C; white-space: nowrap; }
+  .mid-date-focus-box input[type="date"] {
+    width: 100%; box-sizing: border-box; padding: 7px 10px; font-size: 14px; font-weight: 700;
+    border: 1.5px solid #F97316; border-radius: 7px; background: #FFF; color: #0F172A;
+  }
+  .mid-extra-drawer, .mid-preview-drawer {
+    border: 1px solid #E2E8F0; border-radius: 9px; background: #F8FAFC; padding: 8px 10px; margin-top: 10px;
+  }
+  .mid-extra-drawer summary, .mid-preview-drawer summary {
+    font-size: 11.5px; font-weight: 700; color: #334155; cursor: pointer; user-select: none; white-space: nowrap;
+  }
+  .mid-extra-inner { margin-top: 10px; padding-top: 10px; border-top: 1px solid #E2E8F0; }
+
+  /* 4. 期中変更 3目的カード（曜日 / 時間 / 拠点） */
+  .mid-intent-head { font-size: 12.5px; font-weight: 700; color: #7C2D12; margin-bottom: 8px; }
+  .mid-intent-head span { font-size: 11px; font-weight: 500; color: #9A3412; margin-left: 6px; }
+  .mid-intent-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+  #view-exist .mid-intent-card {
+    position: relative; display: flex; align-items: center; gap: 9px; text-align: left;
+    padding: 10px 12px; border-radius: 10px; border: 1.5px solid #CBD5E1; background: #FFFFFF;
+    cursor: pointer; min-width: 0; transition: all 0.15s ease;
+  }
+  #view-exist .mid-intent-card:hover { border-color: #FB923C; background: #FFFBEB; }
+  #view-exist .mid-intent-card.is-on {
+    border: 2px solid #EA580C; background: #FFF7ED; box-shadow: 0 3px 10px rgba(234, 88, 12, 0.15);
+  }
+  .mid-intent-ico { font-size: 19px; line-height: 1; flex-shrink: 0; }
+  .mid-intent-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+  .mid-intent-txt b { font-size: 12.5px; color: #0F172A; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mid-intent-txt small { font-size: 10.5px; color: #64748B; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mid-intent-state {
+    font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+    background: #F1F5F9; color: #64748B; white-space: nowrap; flex-shrink: 0;
+  }
+  #view-exist .mid-intent-card.is-on .mid-intent-state { background: #EA580C; color: #FFFFFF; }
+
+  .mid-bulk-clinic-bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    background: #FFF7ED; border: 1.5px solid #FDBA74; border-radius: 9px; padding: 8px 12px; margin-bottom: 10px;
+    font-size: 12px; font-weight: 700; color: #9A3412;
+  }
+  .mid-bulk-clinic-bar select { flex: 1; min-width: 160px; padding: 5px 8px; border-radius: 6px; border: 1px solid #FB923C; font-weight: 700; background: #FFF; }
+
+  /* 5. 月〜日 ワンライン・テーブル */
+  .mid-week-table { display: flex; flex-direction: column; gap: 7px; }
+  .mid-day-row {
+    display: flex; align-items: center; gap: 10px; padding: 9px 12px;
+    border-radius: 10px; border: 1px solid #FED7AA; background: #FFFFFF;
+  }
+  .mid-day-row.is-off { background: #FAF8F5; border-color: #E2E8F0; border-style: dashed; opacity: 0.82; }
+  .mid-dow-pill {
+    width: 30px; height: 30px; border-radius: 8px; font-weight: 700; font-size: 13px;
+    border: 1.5px solid #CBD5E1; background: #F1F5F9; color: #64748B; cursor: pointer; flex-shrink: 0;
+  }
+  .mid-dow-pill.is-on { background: #9A3412; border-color: #9A3412; color: #FFFFFF; }
+  .mid-dow-pill.is-on[data-dow="土"] { background: #0284C7; border-color: #0284C7; }
+  .mid-dow-pill.is-on[data-dow="日"] { background: #E11D48; border-color: #E11D48; }
+  .mid-off-lbl { flex: 1; font-size: 12px; color: #94A3B8; font-weight: 600; }
+  .mid-add-day-btn { font-size: 11.5px; padding: 4px 10px; color: #EA580C; font-weight: 700; white-space: nowrap; }
+  .mid-off-btn { font-size: 11px; padding: 4px 8px; color: #DC2626; white-space: nowrap; }
+  .mid-segs-wrap { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .mid-seg-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .mid-sub-tag { font-size: 10px; font-weight: 700; background: #FFEDD5; color: #9A3412; padding: 2px 6px; border-radius: 4px; }
+  .mid-clinic-cell { display: flex; align-items: center; gap: 6px; min-width: 140px; }
+  .mid-clinic-cell.is-locked { cursor: pointer; font-size: 13px; color: #334155; }
+  .mid-clinic-sel { padding: 5px 8px; border-radius: 6px; border: 1.5px solid #EA580C; font-weight: 700; font-size: 12.5px; background: #FFF7ED; }
+  .mid-time-cell { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .mid-time-cell.is-locked { cursor: pointer; font-size: 13px; font-weight: 700; color: #475569; margin-left: auto; white-space: nowrap; }
+  .mid-lock-ic { font-size: 11px; opacity: 0.55; margin-right: 3px; }
+  .mid-time-sel { padding: 4px 7px; border-radius: 6px; border: 1.5px solid #EA580C; font-weight: 700; font-size: 12.5px; background: #FFF7ED; }
+  .mid-preset-chips { display: inline-flex; gap: 3px; margin-left: 4px; }
+  .mid-p-chip {
+    font-size: 10.5px; font-weight: 700; padding: 3px 7px; border-radius: 5px;
+    border: 1px solid #FDBA74; background: #FFFFFF; color: #9A3412; cursor: pointer; white-space: nowrap;
+  }
+  .mid-p-chip:hover { border-color: #EA580C; background: #FFF7ED; }
+  .mid-p-chip.is-act { background: #EA580C; border-color: #EA580C; color: #FFFFFF; }
+
+  /* 6. 暗証番号入力モーダル＆一括計算固定ヘッダー */
+  .pin-modal-panel {
+    background: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 14px;
+    width: 92%; max-width: 360px; box-shadow: 0 20px 45px rgba(15, 23, 42, 0.22); overflow: hidden;
+  }
+  .pin-input-box {
+    width: 100%; font-size: 22px; font-weight: 700; letter-spacing: 0.35em; text-align: center;
+    padding: 10px 14px; border: 1.5px solid #94A3B8; border-radius: 8px; outline: none; font-family: 'Inter', monospace;
+  }
+  .pin-input-box:focus { border-color: #2563EB; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16); }
+
+  #view-bulk .table-wrap, #view-bulk .bulk-table-wrap, #view-bulk div:has(> table) {
+    max-height: calc(100vh - 205px); overflow: auto !important; position: relative; border-radius: 10px;
+  }
+  #view-bulk table { border-collapse: separate; border-spacing: 0; }
+  #view-bulk thead th {
+    position: sticky; top: 0; z-index: 25; background: #DCE6F2 !important; color: #0F172A !important;
+    font-weight: 700 !important; border-bottom: 2px solid #94A3B8 !important;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08); user-select: none; white-space: nowrap;
+  }
+  #view-bulk thead th.is-sortable { cursor: pointer; }
+  #view-bulk thead th.is-sortable:hover { background: #CBD8EA !important; }
+  #view-bulk thead th.is-sorted { background: #C7D9F8 !important; color: #1D4ED8 !important; border-bottom-color: #2563EB !important; }
+  #view-bulk .th-sort-wrap { display: inline-flex; align-items: center; gap: 5px; }
+  #view-bulk .th-sort-icon { font-size: 10px; opacity: 0.45; line-height: 1; }
+  #view-bulk thead th.is-sorted .th-sort-icon { opacity: 1; color: #1D4ED8; font-size: 10.5px; }
+  #view-bulk tbody tr:hover td { background: #F8FAFC; }
+</style>

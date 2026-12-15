@@ -1,0 +1,105 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_exist_events.html : ② 既存常勤モード UIイベント定義（単一責務）
+ * 設計鉄則                  : 1ファイル120行以内
+ * ============================================================================
+ */
+var ModeExistEvents = (function () {
+  function bind(st, h) {
+    document.querySelectorAll('#existOpModeSeg .seg-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        st.opMode = btn.dataset.opmode;
+        h.syncOpModeUI();
+        h.selectDoctor(st.selectedIdx);
+      });
+    });
+
+    document.querySelectorAll('#existSourceSeg .seg-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        st.sourceKey = btn.dataset.src;
+        st.selectedIdx = 0;
+        document.querySelectorAll('#existSourceSeg .seg-btn').forEach(function (b) {
+          b.classList.toggle('is-active', b.dataset.src === st.sourceKey);
+        });
+        h.syncOpModeUI();
+        h.rebuildSelector();
+      });
+    });
+
+    document.getElementById('existDoctorSelect').addEventListener('change', function (e) { h.selectDoctor(Number(e.target.value)); });
+    document.getElementById('btnExistPrev').addEventListener('click', function () { h.selectDoctor(st.selectedIdx - 1); });
+    document.getElementById('btnExistNext').addEventListener('click', function () { h.selectDoctor(st.selectedIdx + 1); });
+
+    document.querySelectorAll('#existBuildModeSeg .seg-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        st.shiftBuildMode = btn.dataset.ebmode;
+        document.querySelectorAll('#existBuildModeSeg .seg-btn').forEach(function (b) {
+          b.classList.toggle('is-active', b.dataset.ebmode === st.shiftBuildMode);
+        });
+        h.refreshBoard();
+      });
+    });
+
+    document.getElementById('btnExistUnlockMinHours').addEventListener('click', function (e) {
+      st.minHoursUnlocked = !st.minHoursUnlocked;
+      e.target.classList.toggle('is-unlocked', st.minHoursUnlocked);
+      e.target.textContent = st.minHoursUnlocked ? '下限20h適用中' : '24h下限解除 (20h〜)';
+      h.recalc();
+    });
+
+    document.querySelectorAll('[data-ex-req]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var v = btn.dataset.val === 'yes';
+        if (btn.dataset.exReq === 'hol') st.workHol = v; else st.workNen = v;
+        ModeExistView.syncPills(st.workHol, st.workNen);
+        h.syncMemo();
+        h.recalc();
+      });
+    });
+
+    ['existPrevWage', 'existEvalRank', 'existGradYear', 'existHireDate', 'existBirthDate', 'existStartDate', 'existMidChangeDate', 'existKanriDate', 'existMainClinic', 'existWageOverride'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('change', function () {
+        if (id === 'existStartDate' || id === 'existMidChangeDate') h.onDateChanged();
+        h.recalc();
+      });
+      if (id !== 'existMidChangeDate' && id !== 'existStartDate') {
+        el.addEventListener('input', function () { h.recalc(); });
+      }
+    });
+
+    document.getElementById('existRawShiftText').addEventListener('input', function () {
+      st.manualMemoEdited = true;
+      document.getElementById('btnResetExistMemo').style.display = 'inline-block';
+    });
+    document.getElementById('btnResetExistMemo').addEventListener('click', function () {
+      st.manualMemoEdited = false;
+      document.getElementById('btnResetExistMemo').style.display = 'none';
+      h.syncMemo();
+    });
+
+    document.getElementById('existIsMgr').addEventListener('change', function () {
+      if (document.getElementById('existIsMgr').checked) st.shinryoManual = false;
+      ModeExistView.syncPills(st.workHol, st.workNen);
+      h.recalc();
+    });
+    document.getElementById('existShinryo').addEventListener('change', function (e) {
+      st.shinryoManual = e.target.checked;
+      ModeExistView.syncPills(st.workHol, st.workNen);
+      h.recalc();
+    });
+
+    document.getElementById('btnSaveExist').addEventListener('click', function () { h.saveNormal(false, false); });
+    document.getElementById('btnSaveAndPdfExist').addEventListener('click', function () { h.saveNormal(true, false); });
+    document.getElementById('btnSaveAndNextExist').addEventListener('click', function () { h.saveNormal(false, true); });
+    document.getElementById('btnCommitMidChangeIshi').addEventListener('click', h.commitMidChange);
+    document.getElementById('btnLaborNotifyFuture').addEventListener('click', function () {
+      AppStore.showToast('「労務に連携」自動通知は今後搭載予定です（現在は連携ステータスを台帳に保存します）');
+    });
+  }
+
+  return { bind: bind };
+})();
+</script>

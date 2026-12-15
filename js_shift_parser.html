@@ -1,8 +1,8 @@
 <script>
 /**
  * ============================================================================
- * js_shift_parser.html : 契約シフト文字列解析・期中変更分割・第N曜日統合モジュール
- * 設計鉄則             : 1ファイル145行以内 / 移行シート・医師情報の全書式に対応
+ * js_shift_parser.html : 契約シフト文字列解析・期中変更分割・1曜日1行統合モジュール
+ * 設計鉄則             : 1ファイル165行以内 / 休憩跨ぎシフトを2段に分裂させない
  * ============================================================================
  */
 var ShiftParser = (function () {
@@ -66,7 +66,41 @@ var ShiftParser = (function () {
     return joined;
   }
 
-  /** 同一曜日の重複時間帯（第1＋第2・3・4・5や第2＋第4などの複数行記載）を1週あたり上限1.0で和集合統合 */
+  /** UI表示・契約文面生成用：休憩（13-15時）で2段に割らず、同日重複や同一拠点の午前+午後を1行に統合 */
+  function mergeSlotsForDisplay_(rawSlots) {
+    var byDay = {};
+    (rawSlots || []).forEach(function(s) {
+      if (!s || !s.day || toM_(s.start) === null || toM_(s.end) === null) return;
+      if (!byDay[s.day]) byDay[s.day] = [];
+      byDay[s.day].push(Object.assign({}, s));
+    });
+
+    var out = [];
+    ['月', '火', '水', '木', '金', '土', '日'].forEach(function(d) {
+      var arr = byDay[d];
+      if (!arr || !arr.length) return;
+      arr.sort(function(a, b) { return (toM_(a.start) - toM_(b.start)) || (toM_(a.end) - toM_(b.end)); });
+      var merged = [arr[0]];
+      for (var i = 1; i < arr.length; i++) {
+        var cur = arr[i], last = merged[merged.length - 1];
+        var s1 = toM_(last.start), e1 = toM_(last.end), s2 = toM_(cur.start), e2 = toM_(cur.end);
+        if (s2 < e1) {
+          last.end = fmtM_(Math.max(e1, e2));
+        } else if (e1 === 780 && s2 === 900 && (last.clinic || '') === (cur.clinic || '')) {
+          last.end = cur.end;
+          last.deductBreak = true;
+        } else if (e1 === s2 && (last.clinic || '') === (cur.clinic || '')) {
+          last.end = cur.end;
+        } else {
+          merged.push(cur);
+        }
+      }
+      merged.forEach(function(m) { out.push(m); });
+    });
+    return out;
+  }
+
+  /** 計算エンジン内部専用：時間帯単価計算のために休憩区間を除外＆重複和集合化 */
   function sanitizeSlotsForCalc(shiftSlots) {
     var list = shiftSlots || [];
     if (list.length <= 1) return list;
@@ -149,15 +183,13 @@ var ShiftParser = (function () {
         maxDowSeen = 0;
       }
 
-      // 現行規定（移行シート実績準拠）：第N曜日指定がある場合も週所定枠1.0として扱い、同日複数行（第2＋第4、第1＋第2・3・4・5）は上限1.0に自動統合
       dows.forEach(function(d) {
         if ((DOW_IDX[d] || 0) > maxDowSeen) maxDowSeen = DOW_IDX[d];
         var dup = rawSlots.find(function(ex) { return ex.day === d && ex.start === sStr && ex.end === eStr; });
-        if (dup) dup.weight = 1.0;
-        else rawSlots.push({ day: d, clinic: lastClinic || defBase, start: sStr, end: eStr, deductBreak: !noBreak, weight: 1.0 });
+        if (!dup) rawSlots.push({ day: d, clinic: lastClinic || defBase, start: sStr, end: eStr, deductBreak: !noBreak, weight: 1.0 });
       });
     });
-    return sanitizeSlotsForCalc(rawSlots);
+    return mergeSlotsForDisplay_(rawSlots);
   }
 
   return {

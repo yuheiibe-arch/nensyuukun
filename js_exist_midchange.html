@@ -1,0 +1,333 @@
+<script>
+/**
+ * ============================================================================
+ * js_exist_midchange.html : ② 期中変更モード専用 3目的カード＆連動時刻フィルタ版
+ * 設計鉄則                : 1ファイル225行以内 / 開始時刻に応じた適正終了時刻のみ表示
+ * ============================================================================
+ */
+var ExistMidChange = (function () {
+  // 常勤シフトの標準開始時刻
+  var START_OPTS = ['09:00', '10:00', '15:00', '16:00', '17:00', '18:00'];
+
+  // 30分刻みの標準終了時刻マスタ
+  var END_MASTER = ['13:00', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30', '20:00', '20:30', '21:00'];
+
+  function toMin_(t) {
+    var m = String(t || '').match(/^(\d{1,2}):(\d{2})$/);
+    return m ? (Number(m[1]) * 60 + Number(m[2])) : 0;
+  }
+
+  /** 開始時刻ごとの適正な終了時刻リストを返す（既存契約に 20:15 等の特例値があれば保持） */
+  function getValidEndOptions_(startStr, currentEndStr) {
+    var sMin = toMin_(startStr);
+    var valid = END_MASTER.filter(function (eStr) {
+      var eMin = toMin_(eStr);
+      if (eMin <= sMin) return false;
+      // 午前開始（〜12:59）：午前のみなら 13:00、午後まで跨ぐなら最低 17:00 以降のみ許可
+      if (sMin < 780) {
+        return eStr === '13:00' || eMin >= 1020; // 1020 = 17:00
+      }
+      // 15:00開始：最低 17:30（2.5h）以降のみ許可
+      if (sMin === 900) {
+        return eMin >= 1050; // 1050 = 17:30
+      }
+      // 16:00以降の開始：最低2時間以上の枠のみ許可
+      return (eMin - sMin) >= 120;
+    });
+
+    // 既存契約で 20:15 など30分刻み以外の特例時刻が入っている場合は消さずに選択肢へ残す
+    if (currentEndStr && toMin_(currentEndStr) > sMin && valid.indexOf(currentEndStr) === -1) {
+      var curM = toMin_(currentEndStr);
+      var allowCustom = (sMin < 780) ? (curM === 780 || curM >= 1020) : ((curM - sMin) >= 120);
+      if (allowCustom) {
+        valid.push(currentEndStr);
+        valid.sort();
+      }
+    }
+    return valid.length ? valid : ['21:00'];
+  }
+
+  function buildStartSelectHtml_(val, attrStr) {
+    var list = START_OPTS.indexOf(val) !== -1 ? START_OPTS.slice() : START_OPTS.concat([val]).sort();
+    return '<select class="mid-time-sel num" ' + attrStr + '>' + list.map(function (t) {
+      return '<option value="' + t + '" ' + (t === val ? 'selected' : '') + '>' + t + '</option>';
+    }).join('') + '</select>';
+  }
+
+  function buildEndSelectHtml_(startVal, endVal, attrStr) {
+    var list = getValidEndOptions_(startVal, endVal);
+    var selVal = list.indexOf(endVal) !== -1 ? endVal : list[0];
+    return '<select class="mid-time-sel num" ' + attrStr + '>' + list.map(function (t) {
+      return '<option value="' + t + '" ' + (t === selVal ? 'selected' : '') + '>' + t + '</option>';
+    }).join('') + '</select>';
+  }
+
+  function getFyBounds(fy) {
+    var y = Number(fy) || 2026;
+    return { min: y + '-04-02', max: (y + 1) + '-03-31' };
+  }
+
+  function defaultMidChangeDate(fy) {
+    var y = Number(fy) || 2026, b = getFyBounds(y);
+    var now = new Date(), ny = now.getFullYear(), nm = now.getMonth() + 2;
+    if (nm > 12) { ny += 1; nm = 1; }
+    var cand = ny + '-' + ('0' + nm).slice(-2) + '-01';
+    if (cand < b.min) return y + '-05-01';
+    if (cand > (y + 1) + '-03-01') return y + '-10-01';
+    return cand;
+  }
+
+  function clampMidChangeDate(val, fy) {
+    var b = getFyBounds(fy);
+    var s = String(val || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || s < b.min || s > b.max) return defaultMidChangeDate(fy);
+    return s;
+  }
+
+  function normSlashDate_(s) {
+    var m = String(s || '').trim().match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    return m ? (m[1] + '/' + ('0' + m[2]).slice(-2) + '/' + ('0' + m[3]).slice(-2)) : '';
+  }
+
+  function prevDaySlash_(ymdStr) {
+    var m = String(ymdStr || '').trim().match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    if (!m) return '';
+    var dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+    dt.setDate(dt.getDate() - 1);
+    return dt.getFullYear() + '/' + ('0' + (dt.getMonth() + 1)).slice(-2) + '/' + ('0' + dt.getDate()).slice(-2);
+  }
+
+  function renderMidEditor(containerId, slots, ctx, onChange) {
+    var wrap = document.getElementById(containerId);
+    if (!wrap) return;
+    var intents = ctx.intents || { days: false, time: true, clinic: false };
+    var homeArea = ctx.area || '関東';
+    var refDate = ctx.joinDate || '';
+    var defClinic = ctx.defaultClinic || ((slots[0] && slots[0].clinic) || '');
+
+    var cards = [
+      { key: 'days',   icon: '📅', title: '勤務曜日を変える', sub: '曜日の追加・休日化' },
+      { key: 'time',   icon: '⏰', title: '勤務時間を変える', sub: '開始・終了時刻の変更' },
+      { key: 'clinic', icon: '🏥', title: '勤務拠点を変える', sub: homeArea + '内の拠点変更' }
+    ];
+    var html =
+      '<div class="mid-intent-head">変更する項目をクリックしてONにしてください<span>（複数同時ON可）</span></div>' +
+      '<div class="mid-intent-grid">' + cards.map(function (c) {
+        var on = !!intents[c.key];
+        return '<button type="button" class="mid-intent-card ' + (on ? 'is-on' : '') + '" data-mid-intent="' + c.key + '">' +
+          '<span class="mid-intent-ico">' + c.icon + '</span>' +
+          '<span class="mid-intent-txt"><b>' + c.title + '</b><small>' + AppStore.escHtml(c.sub) + '</small></span>' +
+          '<span class="mid-intent-state">' + (on ? '編集中 ✓' : '固定中') + '</span></button>';
+      }).join('') + '</div>';
+
+    if (intents.clinic) {
+      var bulkOpts = AppStore.buildGroupedClinicOptionsHtml(homeArea, [], defClinic, '▼ 一括変更する拠点を選択（' + homeArea + 'のみ）', refDate);
+      html += '<div class="mid-bulk-clinic-bar">' +
+        '<span>🏥 全稼働曜日をまとめて変更：</span>' +
+        '<select id="midBulkClinicSel">' + bulkOpts + '</select>' +
+        '<button type="button" class="btn-secondary" id="btnMidApplyBulkClinic" style="padding:5px 12px;font-size:11.5px;">全曜日に適用</button>' +
+      '</div>';
+    }
+
+    html += '<div class="mid-week-table">';
+    NenshuCalc.WEEKDAYS.forEach(function (dow) {
+      var daySlots = [];
+      slots.forEach(function (s, idx) { if (s.day === dow) daySlots.push({ slot: s, idx: idx }); });
+      var isOff = daySlots.length === 0;
+      if (isOff && !intents.days) return;
+
+      if (isOff) {
+        html += '<div class="mid-day-row is-off" data-dow="' + dow + '">' +
+          '<button type="button" class="mid-dow-pill is-off" data-toggle-dow="' + dow + '" title="クリックで勤務日に追加">' + dow + '</button>' +
+          '<span class="mid-off-lbl">休日（勤務なし）</span>' +
+          '<button type="button" class="btn-ghost mid-add-day-btn" data-toggle-dow="' + dow + '">＋ この曜日に勤務を追加</button>' +
+        '</div>';
+        return;
+      }
+
+      var segsHtml = daySlots.map(function (item, subIdx) {
+        var s = item.slot, sIdx = item.idx;
+        var validEnds = getValidEndOptions_(s.start, s.end);
+        if (validEnds.indexOf(s.end) === -1) s.end = validEnds[0];
+        var hrs = NenshuCalc.calcSlotHours(s);
+        var meta = s.clinic ? AppStore.getClinicMeta(s.clinic) : { group: '' };
+        var gStyle = meta.group ? AppStore.getGroupStyleVars(meta.group) : '';
+        var badge = meta.group ? '<span class="grp-badge" style="' + gStyle + '">' + AppStore.escHtml(meta.group) + '</span>' : '';
+
+        var clinicCell = intents.clinic
+          ? '<div class="mid-clinic-cell">' + badge +
+              '<select class="mid-clinic-sel" data-slot-clinic="' + sIdx + '">' +
+                AppStore.buildGroupedClinicOptionsHtml(homeArea, [], s.clinic, undefined, refDate) +
+              '</select></div>'
+          : '<div class="mid-clinic-cell is-locked" data-unlock-hint="clinic" title="クリックすると拠点変更がONになります">' +
+              badge + '<b>' + AppStore.escHtml(s.clinic || '未設定') + '</b></div>';
+
+        var timeCell = intents.time
+          ? '<div class="mid-time-cell">' +
+              buildStartSelectHtml_(s.start, 'data-slot-start="' + sIdx + '"') +
+              '<span style="color:#9A3412;font-weight:700;">～</span>' +
+              buildEndSelectHtml_(s.start, s.end, 'data-slot-end="' + sIdx + '"') +
+              '<div class="mid-preset-chips">' +
+                [['09:00','13:00','午前'],['09:00','18:00','日勤'],['15:00','21:00','午後'],['09:00','21:00','終日']].map(function (p) {
+                  var act = (s.start === p[0] && s.end === p[1]) ? 'is-act' : '';
+                  return '<button type="button" class="mid-p-chip ' + act + '" data-preset="' + sIdx + ':' + p[0] + '-' + p[1] + '">' + p[2] + '</button>';
+                }).join('') +
+              '</div></div>'
+          : '<div class="mid-time-cell is-locked num" data-unlock-hint="time" title="クリックすると時間変更がONになります">' +
+              '<span class="mid-lock-ic">🔒</span>' + AppStore.escHtml(s.start) + ' ～ ' + AppStore.escHtml(s.end) + '</div>';
+
+        var delSubBtn = (daySlots.length > 1)
+          ? '<button type="button" class="btn-ghost" data-del-subslot="' + sIdx + '" style="padding:2px 7px;font-size:11px;">✕</button>' : '';
+
+        return '<div class="mid-seg-line">' +
+          (daySlots.length > 1 ? '<span class="mid-sub-tag">' + (subIdx === 0 ? '前半' : '後半') + '</span>' : '') +
+          clinicCell + timeCell +
+          '<span class="shift-hours-pill num">' + hrs + 'h</span>' + delSubBtn +
+        '</div>';
+      }).join('');
+
+      var dowCtrl = intents.days
+        ? '<button type="button" class="mid-dow-pill is-on" data-toggle-dow="' + dow + '" data-dow="' + dow + '" title="クリックで休日に変更">' + dow + '</button>'
+        : '<span class="shift-dow-tag" data-dow="' + dow + '">' + dow + '</span>';
+
+      var endRemove = intents.days
+        ? '<button type="button" class="btn-ghost mid-off-btn" data-toggle-dow="' + dow + '">休日にする</button>'
+        : '';
+
+      html += '<div class="mid-day-row is-on" data-dow="' + dow + '">' + dowCtrl + '<div class="mid-segs-wrap">' + segsHtml + '</div>' + endRemove + '</div>';
+    });
+    html += '</div>';
+    wrap.innerHTML = html;
+
+    wrap.querySelectorAll('[data-mid-intent]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var k = btn.dataset.midIntent;
+        intents[k] = !intents[k];
+        if (ctx.onIntentChange) ctx.onIntentChange(intents);
+      });
+    });
+
+    wrap.querySelectorAll('[data-unlock-hint]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var k = el.dataset.unlockHint;
+        if (!intents[k]) { intents[k] = true; if (ctx.onIntentChange) ctx.onIntentChange(intents); }
+      });
+    });
+
+    var bulkBtn = document.getElementById('btnMidApplyBulkClinic');
+    if (bulkBtn) {
+      bulkBtn.addEventListener('click', function () {
+        var val = (document.getElementById('midBulkClinicSel') || {}).value;
+        if (!val) return;
+        slots.forEach(function (s) { s.clinic = val; });
+        if (ctx.onBulkClinicApplied) ctx.onBulkClinicApplied(val);
+        onChange();
+      });
+    }
+
+    wrap.querySelectorAll('[data-toggle-dow]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var d = btn.dataset.toggleDow;
+        var has = slots.some(function (s) { return s.day === d; });
+        if (has) {
+          for (var i = slots.length - 1; i >= 0; i--) { if (slots[i].day === d) slots.splice(i, 1); }
+        } else {
+          var sample = slots[0] || { clinic: defClinic, start: '09:00', end: '18:00' };
+          slots.push({ day: d, clinic: defClinic || sample.clinic || '', start: sample.start || '09:00', end: sample.end || '18:00', deductBreak: true });
+        }
+        onChange();
+      });
+    });
+
+    wrap.querySelectorAll('[data-slot-clinic]').forEach(function (sel) {
+      sel.addEventListener('change', function () {
+        var s = slots[Number(sel.dataset.slotClinic)];
+        if (s) { s.clinic = sel.value; onChange(); }
+      });
+    });
+
+    wrap.querySelectorAll('[data-slot-start]').forEach(function (sel) {
+      sel.addEventListener('change', function () {
+        var s = slots[Number(sel.dataset.slotStart)];
+        if (!s) return;
+        s.start = sel.value;
+        var allowedEnds = getValidEndOptions_(s.start, '');
+        if (allowedEnds.indexOf(s.end) === -1) {
+          // 09:00開始なら標準の18:00、午後開始なら21:00へ自然に着地
+          s.end = (s.start === '09:00' && allowedEnds.indexOf('18:00') !== -1) ? '18:00' : allowedEnds[allowedEnds.length - 1];
+        }
+        onChange();
+      });
+    });
+
+    wrap.querySelectorAll('[data-slot-end]').forEach(function (sel) {
+      sel.addEventListener('change', function () {
+        var s = slots[Number(sel.dataset.slotEnd)];
+        if (!s) return;
+        s.end = sel.value;
+        onChange();
+      });
+    });
+
+    wrap.querySelectorAll('[data-preset]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var parts = btn.dataset.preset.split(':'), idx = Number(parts[0]), times = (parts[1] + ':' + parts[2]).split('-');
+        if (slots[idx]) { slots[idx].start = times[0]; slots[idx].end = times[1]; slots[idx].deductBreak = true; onChange(); }
+      });
+    });
+
+    wrap.querySelectorAll('[data-del-subslot]').forEach(function (btn) {
+      btn.addEventListener('click', function () { slots.splice(Number(btn.dataset.delSubslot), 1); onChange(); });
+    });
+  }
+
+  function buildMergedPeriodTexts(opts) {
+    var fy = Number(opts.fiscalYear) || 2026;
+    var fyStart = fy + '/04/01', fyEnd = (fy + 1) + '/03/31';
+    var changeSlash = normSlashDate_(opts.midChangeDate) || (fy + '/10/01');
+    var prevEndSlash = prevDaySlash_(changeSlash) || fyStart;
+    var newFooter = '（祝日：' + (opts.workHol ? '勤務あり' : '勤務なし') + '／年末年始：' + (opts.workNen ? '勤務あり' : '勤務なし') + '）';
+    var fmtNew = NenshuCalc.formatShiftTexts(opts.newSlots || [], opts.specialty || '');
+
+    var buildVersion = function (existingRaw, newBodyStr, withBreakFlag) {
+      var raw = String(existingRaw || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+      var blocks = [], lastFooter = newFooter;
+      if (raw) {
+        raw.split('\n').forEach(function (line) {
+          var t = line.trim();
+          if (!t) return;
+          var pm = t.match(/^(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})\s*[～〜~\-ー－]\s*(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})\s*$/);
+          if (pm) { blocks.push({ start: normSlashDate_(pm[1]), end: normSlashDate_(pm[2]), lines: [], footer: '' }); return; }
+          if (/^（祝日：.+?[／/]\s*年末年始：.+?）$/.test(t)) { lastFooter = t; if (blocks.length) blocks[blocks.length - 1].footer = t; return; }
+          if (!blocks.length) blocks.push({ start: fyStart, end: fyEnd, lines: [], footer: '' });
+          var cleanLn = t.replace(/\s*[\(（]休憩13:00[～〜~\-]15:00[\)）]/g, '');
+          if (withBreakFlag && !/休憩なし|休憩無/.test(cleanLn)) {
+            var tm = cleanLn.match(/(\d{1,2})[:：](\d{2})\s*[～〜~\-]\s*(\d{1,2})[:：](\d{2})/);
+            if (tm && parseInt(tm[1], 10) <= 13 && parseInt(tm[3], 10) >= 15) cleanLn += ' (休憩13:00～15:00)';
+          }
+          blocks[blocks.length - 1].lines.push(cleanLn);
+        });
+      }
+      blocks.forEach(function (b) { if (!b.footer) b.footer = lastFooter; });
+      var kept = blocks.filter(function (b) { return b.lines.length > 0 && b.start < changeSlash; });
+      if (kept.length > 0 && kept[kept.length - 1].end >= changeSlash) kept[kept.length - 1].end = prevEndSlash;
+      if (newBodyStr) kept.push({ start: changeSlash, end: fyEnd, lines: newBodyStr.split('\n'), footer: newFooter });
+      return kept.map(function (b) { return b.start + '～' + b.end + '\n' + b.lines.join('\n') + '\n\n' + b.footer; }).join('\n\n');
+    };
+
+    return {
+      plain: buildVersion(opts.existingPlain || opts.existingBreak, fmtNew.plain, false),
+      withBreak: buildVersion(opts.existingBreak || opts.existingPlain, fmtNew.withBreak, true)
+    };
+  }
+
+  function fetchLiveIshiJohoContract(fy, medNo, docName) {
+    return AppStore.runGas('getIshiJohoDoctorCurrentContract', fy, medNo, docName);
+  }
+
+  return {
+    getFyBounds: getFyBounds, defaultMidChangeDate: defaultMidChangeDate, clampMidChangeDate: clampMidChangeDate,
+    renderMidEditor: renderMidEditor, buildMergedPeriodTexts: buildMergedPeriodTexts, fetchLiveIshiJohoContract: fetchLiveIshiJohoContract
+  };
+})();
+</script>

@@ -1,8 +1,8 @@
 /**
  * ============================================================================
- * 05_ContractRepo.gs : 年度別契約シート・既存保護末尾転記・契約履歴DB保存モジュール
+ * 05_ContractRepo.gs : 年度別契約シート・既存保護末尾転記・労務連携ステータス対応
  * 対象システム       : 年収くん（常勤医師 年収計算・契約管理システム）
- * 設計鉄則           : 1ファイル250行以内 / 次年度入職予定者の上書き防止(onlyAppendNew)対応
+ * 設計鉄則           : 1ファイル255行以内 / 次年度入職予定者の上書き防止対応
  * ============================================================================
  */
 
@@ -63,7 +63,18 @@ function getPreviousYearReferenceMap(targetFiscalYear, optPrevList) {
   return { prevFiscalYear: prevFy, byMedNo: byMedNo, byNormName: byNormName };
 }
 
-/** 1名分の契約・計算結果を年度シート（UPSERT）および『契約履歴ログ』へ保存する */
+function ensureLaborLinkColumn_(sh) {
+  const lastC = Math.max(YEAR_SHEET_HEADERS.length, sh.getLastColumn());
+  const headers = sh.getRange(1, 1, 1, lastC).getValues()[0].map(h => String(h || '').trim());
+  let idx = headers.indexOf('労務連携');
+  if (idx === -1) {
+    idx = lastC;
+    sh.getRange(1, idx + 1).setValue('労務連携');
+    if (typeof styleHeaderRow_ === 'function') styleHeaderRow_(sh, idx + 1);
+  }
+  return idx + 1;
+}
+
 function saveSingleContractRecord(fiscalYear, payload) {
   const fy = Number(fiscalYear) || 2027;
   const p = payload || {};
@@ -94,12 +105,11 @@ function saveSingleContractRecord(fiscalYear, payload) {
     normalizeRepoName_(r['医師名']) === normName
   );
 
-  // 次年度移行モードで「既存保護(skipIfExists)」指定時は計算済みの次年度入職予定者等を上書きしない
   if (p.skipIfExists && matchedIdx >= 0) {
     return { ok: true, skipped: true, rowIndex: existingRows[matchedIdx].rowIndex };
   }
 
-  const nextVersion = matchedIdx >= 0 ? (Number(existingRows[matchedIdx]['参照元タブ名']) || 1) + 1 : 1;
+  const nextVersion = matchedIdx >= 0 ? (Number(String(existingRows[matchedIdx]['参照元タブ名'] || '').replace(/\D/g, '')) || 1) + 1 : 1;
   const rowValues = buildYearRowArray_({
     medNo: medNo, jinjerNo: String(prof.jinjerNo || '').trim(), name: name,
     kana: String(prof.kana || '').trim(), specialty: String(prof.specialty || '').trim(),
@@ -130,6 +140,10 @@ function saveSingleContractRecord(fiscalYear, payload) {
 
   const targetRowNum = matchedIdx >= 0 ? existingRows[matchedIdx].rowIndex : (sh.getLastRow() + 1);
   sh.getRange(targetRowNum, 1, 1, YEAR_SHEET_HEADERS.length).setValues([rowValues]);
+  if (p.laborSyncStatus !== undefined) {
+    const laborCol = ensureLaborLinkColumn_(sh);
+    sh.getRange(targetRowNum, laborCol).setValue(String(p.laborSyncStatus || '未連携'));
+  }
   formatYearSheetStandard(sh);
 
   appendHistoryLogEntry_(ss, fy, {
@@ -145,12 +159,6 @@ function saveSingleContractRecord(fiscalYear, payload) {
   return { ok: true, skipped: false, rowIndex: targetRowNum, version: nextVersion, updatedAt: nowStr };
 }
 
-/**
- * 一括年収計算モードからの高速一括保存（既存保護＋末尾一括転記モード対応）
- * @param {number} fiscalYear
- * @param {Array} records
- * @param {Object} opts - { onlyAppendNew: true } の場合、対象年度シートに既存の計算済医師はスキップし末尾に一括追記
- */
 function saveBulkContractRecords(fiscalYear, records, opts) {
   const fy = Number(fiscalYear) || 2027;
   const list = Array.isArray(records) ? records : [];
@@ -162,7 +170,6 @@ function saveBulkContractRecords(fiscalYear, records, opts) {
     return { ok: true, savedCount: savedCount, skippedCount: 0 };
   }
 
-  // 高速バッチ末尾転記（次年度入職予定者等の既存行には一切触れない）
   const ss = getHomeSpreadsheet();
   const sh = ss.getSheetByName(`${fy}年度`);
   if (!sh) throw new Error(`シート「${fy}年度」が見つかりません。`);
@@ -170,8 +177,7 @@ function saveBulkContractRecords(fiscalYear, records, opts) {
   const existing = loadYearContracts(fy);
   const existMeds = {}, existNames = {};
   existing.forEach(r => {
-    const m = String(r['医籍番号'] || '').trim();
-    const n = normalizeRepoName_(r['医師名']);
+    const m = String(r['医籍番号'] || '').trim(), n = normalizeRepoName_(r['医師名']);
     if (m) existMeds[m] = true;
     if (n) existNames[n] = true;
   });
@@ -186,13 +192,9 @@ function saveBulkContractRecords(fiscalYear, records, opts) {
     const prof = p.profile || {}, inp = p.calcInput || {}, res = p.calcResult || {};
     const name = String(prof.name || '').trim();
     if (!name) return;
-    const medNo = String(prof.medNo || '').trim();
-    const normName = normalizeRepoName_(name);
+    const medNo = String(prof.medNo || '').trim(), normName = normalizeRepoName_(name);
 
-    if ((medNo && existMeds[medNo]) || existNames[normName]) {
-      skippedCount++;
-      return;
-    }
+    if ((medNo && existMeds[medNo]) || existNames[normName]) { skippedCount++; return; }
     if (medNo) existMeds[medNo] = true;
     existNames[normName] = true;
 

@@ -1,0 +1,190 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_exist_calc.html : ② 既存常勤モード 計算・画面反映・医師情報＆台帳連動確定
+ * 設計鉄則                : 1ファイル150行以内 / 医師情報と年収くん台帳を常に一体更新
+ * ============================================================================
+ */
+var ModeExistCalc = (function () {
+  function collectBundle(st, fy, effDate) {
+    var isMid = st.opMode === 'midchange';
+    var prevBaseWage = Number(document.getElementById('existPrevWage').value) || 0;
+    var evalRank = isMid ? 'C' : document.getElementById('existEvalRank').value;
+    var gradYear = document.getElementById('existGradYear').value.trim();
+    var hireDate = document.getElementById('existHireDate').value.trim();
+    var birthDate = document.getElementById('existBirthDate').value;
+    var kanriDate = document.getElementById('existKanriDate').value;
+    var wageOverride = document.getElementById('existWageOverride').value.trim();
+    var effOverride = wageOverride ? wageOverride : (isMid && prevBaseWage > 0 ? String(prevBaseWage) : '');
+    var isMgr = document.getElementById('existIsMgr').checked;
+
+    var baseInfo = NenshuCalc.calcBaseWage({
+      fiscalYear: fy, gradYear: gradYear, hireYearMonth: hireDate,
+      evalRank: evalRank, prevBaseWage: prevBaseWage, baseWageOverride: effOverride
+    });
+    if (isMid && !wageOverride) { baseInfo.teisho = 0; baseInfo.evalRaise = 0; }
+
+    var shinEval = NenshuCalc.checkShinryo({
+      fiscalYear: fy, startDate: effDate || (fy + '-04-01'),
+      birthDate: birthDate, kanriAppointDate: kanriDate, isManager: isMgr
+    });
+
+    var shinBox = document.getElementById('existShinryo'), shinActive = false;
+    if (!shinEval.eligible) {
+      shinBox.checked = false; shinBox.disabled = true;
+    } else {
+      shinBox.disabled = false;
+      shinActive = st.shinryoManual !== null ? !!st.shinryoManual : shinBox.checked;
+      shinBox.checked = shinActive;
+    }
+    ModeExistView.syncPills(st.workHol, st.workNen);
+
+    var result = NenshuCalc.calculateAll({
+      fiscalYear: fy, baseWage: baseInfo.baseWage || 0, shiftSlots: st.slots,
+      isManager: isMgr, workHoliday: st.workHol, workNenmatsu: st.workNen, shinryoTarget: shinActive
+    });
+
+    return {
+      fy: fy, baseInfo: baseInfo, shinEval: shinEval, shinActive: shinActive, result: result,
+      prevBaseWage: prevBaseWage, evalRank: evalRank, gradYear: gradYear,
+      hireDate: hireDate, birthDate: birthDate, effDate: effDate, isMgr: isMgr
+    };
+  }
+
+  function paintResult(st, b) {
+    var bi = b.baseInfo, r = b.result;
+    var minReq = st.minHoursUnlocked ? 20 : 24;
+    var fill = document.getElementById('existGaugeFill'), stBadge = document.getElementById('existHrsStatusBadge');
+    fill.style.width = Math.min(100, (r.weekHours / 40) * 100) + '%';
+    document.getElementById('existGaugeLabel').textContent = r.weekHours + ' 時間';
+
+    if (r.weekHours === 0) {
+      fill.style.background = '#CBD5E1'; stBadge.textContent = 'シフト未設定'; stBadge.style.cssText = 'background:#F1F5F9;color:#64748B;';
+    } else if (r.weekHours < minReq) {
+      fill.style.background = '#DC2626'; stBadge.textContent = '基準未満（最低' + minReq + 'h）'; stBadge.style.cssText = 'background:#FEE2E2;color:#B91C1C;';
+    } else {
+      fill.style.background = '#059669'; stBadge.textContent = '適正'; stBadge.style.cssText = 'background:#DCFCE7;color:#166534;';
+    }
+
+    document.getElementById('existCalcChips').innerHTML =
+      '<span class="chip">対象 <b>' + b.fy + '年度</b></span>' +
+      '<span class="chip">卒後 <b>' + (bi.yearsAfterGrad ? bi.yearsAfterGrad + '年目' : '—') + '</b></span>' +
+      '<span class="chip">勤続 <b>' + (bi.tenureLabel || '—') + '</b></span>';
+
+    var alertEl = document.getElementById('existShinryoAlert');
+    var msg = b.shinEval.midChangeYm ? (b.shinEval.midChangeYm + '：' + b.shinEval.midChangeReason) : '';
+    alertEl.style.display = msg ? 'block' : 'none'; alertEl.textContent = msg;
+
+    var ok = !!(bi.baseWage && r.weekHours > 0);
+    var diffLabel = st.opMode === 'midchange' ? '変更前比 ' : '前年比 ';
+    var diffStr = (st.prevAnnualTeiji > 0 && ok)
+      ? (diffLabel + ((r.annualTeiji - st.prevAnnualTeiji) >= 0 ? '+' : '') + (r.annualTeiji - st.prevAnnualTeiji).toLocaleString('ja-JP'))
+      : (diffLabel + '：—');
+
+    document.getElementById('existKvWeekHrs').textContent = r.weekHours > 0 ? (r.weekHours + ' 時間 / 週') : '—';
+    document.getElementById('existHeroAnnual').textContent = ok ? AppStore.fmtYen(r.annualTeiji) : '—';
+    document.getElementById('existHeroDiff').textContent = diffStr;
+    document.getElementById('existHeroMonthly').textContent = ok ? ('月給 ' + AppStore.fmtYen(r.monthlyTotal)) : '月給：—';
+    document.getElementById('existKvBaseWage').textContent = bi.baseWage ? AppStore.fmtYen(bi.baseWage) : '—';
+    document.getElementById('existKvRaises').textContent = (bi.teisho !== null && bi.evalRaise !== null) ? ('+' + bi.teisho + ' / ' + (bi.evalRaise >= 0 ? '+' : '') + bi.evalRaise) : '—';
+    document.getElementById('existKvKihon').textContent = ok ? AppStore.fmtYen(r.monthlyKihon) : '—';
+    document.getElementById('existKvYaku').textContent = ok ? AppStore.fmtYen(r.monthlyYaku) : '—';
+    document.getElementById('existKvKasan').textContent = ok ? AppStore.fmtYen(r.monthlyKasan) : '—';
+    document.getElementById('existKvUchi').textContent = ok ? AppStore.fmtYen(r.monthlyUchi) : '—';
+    document.getElementById('existKvAvgWage').textContent = ok ? AppStore.fmtYen(r.avgHourly) : '—';
+    document.getElementById('existKvRiron').textContent = ok ? AppStore.fmtYen(r.annualRiron) : '—';
+  }
+
+  function buildPayload(st, b, mergedTexts) {
+    var curDoc = st.doctorList[st.selectedIdx] || {};
+    var plainShift = st.manualMemoEdited ? document.getElementById('existRawShiftText').value.trim() : mergedTexts.plain;
+    var breakShift = st.manualMemoEdited ? '' : mergedTexts.withBreak;
+    return {
+      profile: {
+        medNo: curDoc['医籍番号'] || '', jinjerNo: curDoc['jinjer番号'] || '', name: curDoc['医師名'],
+        kana: curDoc['フリガナ'] || '', specialty: curDoc['専門'] || '', birthDate: b.birthDate,
+        gradYear: b.gradYear, hireDate: b.hireDate, mainClinic: document.getElementById('existMainClinic').value
+      },
+      calcInput: {
+        prevBaseWage: b.prevBaseWage, evalRank: b.evalRank, baseWage: b.baseInfo.baseWage,
+        teisho: b.baseInfo.teisho, evalRaise: b.baseInfo.evalRaise,
+        isManager: b.isMgr, workHoliday: st.workHol, workNenmatsu: st.workNen, shinryoTarget: b.shinActive
+      },
+      calcResult: b.result, shiftText: plainShift, shiftBreakText: breakShift || plainShift,
+      midChangeDate: (b.effDate || '').replace(/-/g, '/'),
+      customSuffix: document.getElementById('existPdfSuffix').value.trim(),
+      saveToDrive: AppStore.shouldSavePdfToDrive(),
+      laborSyncStatus: document.getElementById('existLaborSyncStatus').value,
+      changeReason: document.getElementById('existReason').value.trim() || (st.opMode === 'midchange' ? '期中変更' : '既存常勤更新'),
+      startDate: (b.effDate || '').replace(/-/g, '/'),
+      status: '保存済'
+    };
+  }
+
+  function saveNormalOrDraft(st, b, mergedTexts, withPdf, onAfterNext) {
+    var curDoc = st.doctorList[st.selectedIdx];
+    if (!curDoc) return;
+    var payload = buildPayload(st, b, mergedTexts);
+    AppStore.runGas('saveSingleContractRecord', b.fy, payload).then(function (saveRes) {
+      if (withPdf && saveRes && saveRes.rowIndex) {
+        return AppStore.runGas('exportPdfBySheetRow', b.fy, saveRes.rowIndex, {
+          isMidChange: false, customSuffix: payload.customSuffix, saveToDrive: payload.saveToDrive
+        }).then(function (pdfRes) {
+          AppStore.showToast((pdfRes.savedToDrive === false ? 'PDFプレビュー生成（ドライブ未保存）: ' : 'PDF出力完了: ') + pdfRes.fileName);
+          AppStore.renderPdfResultCard('existPdfResultSlot', pdfRes);
+          AppStore.openPdfPreview(pdfRes);
+        });
+      }
+      AppStore.showToast('保存しました（v' + saveRes.version + '）');
+    }).then(function () { return AppStore.refreshAllData(); })
+      .then(function () { if (onAfterNext) onAfterNext(); })
+      .catch(function (e) { AppStore.showToast('エラー: ' + (e.message || e)); });
+  }
+
+  function commitMidChangeToIshiJoho(st, b, mergedTexts) {
+    var curDoc = st.doctorList[st.selectedIdx];
+    if (!curDoc) return;
+    var minReq = st.minHoursUnlocked ? 20 : 24;
+    if (b.result.weekHours < minReq) { AppStore.showToast('週労働時間が基準未満（' + minReq + 'h未満）です'); return; }
+
+    var payload = buildPayload(st, b, mergedTexts);
+    var sheetLabel = '常勤' + b.fy + '年度' + (st.liveIshi.rowIndex ? ('（' + st.liveIshi.rowIndex + '行目）') : '');
+    var driveNote = payload.saveToDrive ? 'Googleドライブへ保存' : 'プレビューのみ（ドライブ保存OFF）';
+    var ok = window.confirm(
+      '【最終確認】期中変更を確定し、『医師情報』と『年収くん』を同時更新しますか？\n\n' +
+      '・医師情報：' + sheetLabel + ' ＆ 常勤勤怠' + b.fy + ' を更新\n' +
+      '・年収くん：' + b.fy + '年度シート ＆ 契約履歴ログを更新\n' +
+      '・対象医師：' + curDoc['医師名'] + ' 先生（' + payload.midChangeDate + '〜）\n' +
+      '・帳票出力：【期中変更】PDF（' + driveNote + '）'
+    );
+    if (!ok) return;
+
+    var btn = document.getElementById('btnCommitMidChangeIshi');
+    btn.disabled = true; btn.textContent = '⏳ 契約連動更新 ＆ PDF作成中...';
+
+    AppStore.runGas('executeMidYearChangeAndSync', b.fy, payload).then(function (res) {
+      var badge = document.getElementById('existIshiRowBadge');
+      if (badge) { badge.textContent = '✅ ' + res.ishiSheetName + '（' + res.ishiRowIndex + '行目）書換完了'; badge.style.background = '#DCFCE7'; badge.style.color = '#166534'; }
+      document.getElementById('existCurrentIshiText').value = payload.shiftText;
+      st.liveIshi.shiftText = payload.shiftText;
+      st.liveIshi.shiftBreakText = payload.shiftBreakText;
+      AppStore.showToast('『医師情報』・勤怠・『年収くん』連動更新＆【期中変更】PDF作成が完了しました');
+      if (res.pdfRes) {
+        AppStore.renderPdfResultCard('existPdfResultSlot', res.pdfRes);
+        AppStore.openPdfPreview(res.pdfRes);
+      }
+      return AppStore.refreshAllData();
+    }).catch(function (e) {
+      AppStore.showToast('連携エラー: ' + (e.message || e));
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = '🔥 期中変更を確定 ＆ PDF出力';
+    });
+  }
+
+  return {
+    collectBundle: collectBundle, paintResult: paintResult,
+    saveNormalOrDraft: saveNormalOrDraft, commitMidChangeToIshiJoho: commitMidChangeToIshiJoho
+  };
+})();
+</script>

@@ -1,17 +1,15 @@
 /**
  * ============================================================================
- * 02_PdfGenerator.gs : A4縦1ページPDF帳票出力（CAPS公式ロゴ・伊瓶サンプル完全復元版）
+ * 02_PdfGenerator.gs : A4縦1ページPDF帳票出力（【期中変更】・ドライブ保存ON/OFF対応）
  * 対象システム       : 年収くん（常勤医師 年収計算・契約管理システム）
- * 設計鉄則           : 1ファイル280行以内 / 同名ファイル上書き・caps365.jpロゴ対応
+ * 設計鉄則           : 1ファイル290行以内 / 同名ファイル上書き・caps365.jp公式ロゴ対応
  * ============================================================================
  */
 
-/**
- * 指定年度シートの特定行（rowIndex: 2以上）からPDFを生成・同名上書き保存する
- */
 function exportPdfBySheetRow(fiscalYear, rowIndex, opts) {
   const fy = Number(fiscalYear) || new Date().getFullYear();
   const opt = opts || {};
+  const saveToDrive = opt.saveToDrive !== false; // デフォルトTRUE（チェックON）
   const ss = getHomeSpreadsheet();
   const sh = ss.getSheetByName(`${fy}年度`);
   if (!sh) throw new Error(`シート「${fy}年度」が見つかりません。`);
@@ -26,21 +24,43 @@ function exportPdfBySheetRow(fiscalYear, rowIndex, opts) {
   const rawName = String(pickRowVal_(rowMap, ['医師名', '氏名']) || '').trim();
   if (!rawName) throw new Error(`${rowIndex}行目に医師名がありません。`);
 
+  const statusStr = String(pickRowVal_(rowMap, ['ステータス']) || '');
+  const isMidChange = !!opt.isMidChange || statusStr.indexOf('期中変更') !== -1;
+  const prefixTag = isMidChange ? '【期中変更】' : '';
+
   const cleanNameNoSpace = rawName.replace(/^[●★◎▼\s]+/, '').replace(/[\s ]+/g, '');
   const suffix = opt.customSuffix ? `_${String(opt.customSuffix).trim().replace(/[\\/:*?"<>|]/g, '')}` : '';
-  const fileName = `${fy}${cleanNameNoSpace}_年収計算${suffix}.pdf`;
+  const fileName = `${prefixTag}${fy}${cleanNameNoSpace}_年収計算${suffix}.pdf`;
 
-  const folder = getOrCreateYearPdfFolder_(fy);
-  const folderUrl = folder.getUrl();
-  const htmlStr = buildPdfHtmlDocument_(fy, rowIndex, rowMap);
+  const htmlStr = buildPdfHtmlDocument_(fy, rowIndex, rowMap, {
+    isMidChange: isMidChange,
+    midChangeDate: opt.midChangeDate || ''
+  });
   const pdfBlob = Utilities.newBlob(htmlStr, MimeType.HTML, `${fileName}.html`)
     .getAs(MimeType.PDF)
     .setName(fileName);
+  const nowStr = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm');
 
+  // ドライブ保存チェックがOFFの場合：Googleドライブには一切保存せずメモリ上のBase64のみ返却
+  if (!saveToDrive) {
+    return {
+      ok: true,
+      savedToDrive: false,
+      fileId: '',
+      fileName: fileName,
+      url: '',
+      folderId: '',
+      folderUrl: '',
+      base64Pdf: Utilities.base64Encode(pdfBlob.getBytes()),
+      updatedAt: nowStr
+    };
+  }
+
+  const folder = getOrCreateYearPdfFolder_(fy);
+  const folderUrl = folder.getUrl();
   const savedFile = saveOrOverwritePdfFile_(folder, fileName, pdfBlob);
   const fileUrl = savedFile.getUrl();
   const fileId = savedFile.getId();
-  const nowStr = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm');
 
   const pdfColIdx = headers.indexOf('年収計算PDF') + 1;
   const updColIdx = headers.indexOf('最終更新日時') + 1;
@@ -49,6 +69,7 @@ function exportPdfBySheetRow(fiscalYear, rowIndex, opts) {
 
   return {
     ok: true,
+    savedToDrive: true,
     fileId: fileId,
     fileName: fileName,
     url: fileUrl,
@@ -58,7 +79,6 @@ function exportPdfBySheetRow(fiscalYear, rowIndex, opts) {
   };
 }
 
-/** 指定年度シートの全医師分PDFを一括で上書き出力する */
 function exportAllYearPdfs(fiscalYear) {
   const fy = Number(fiscalYear) || new Date().getFullYear();
   const ss = getHomeSpreadsheet();
@@ -72,17 +92,15 @@ function exportAllYearPdfs(fiscalYear) {
   for (let r = 2; r <= lastRow; r++) {
     const docName = String(sh.getRange(r, 3).getValue() || '').trim();
     if (!docName) continue;
-    exportPdfBySheetRow(fy, r, {});
+    exportPdfBySheetRow(fy, r, { saveToDrive: true });
     count++;
   }
-
   return { ok: true, fiscalYear: fy, exportedCount: count, folderId: folder.getId(), folderUrl: folder.getUrl() };
 }
 
 function exportAll2027Pdfs() { return exportAllYearPdfs(2027); }
 function exportAll2026Pdfs() { return exportAllYearPdfs(2026); }
 
-/** 同名ファイルが存在する場合は複製せず確実に上書きする */
 function saveOrOverwritePdfFile_(folder, fileName, pdfBlob) {
   const existing = [];
   const it = folder.getFilesByName(fileName);
@@ -104,7 +122,6 @@ function saveOrOverwritePdfFile_(folder, fileName, pdfBlob) {
   return folder.createFile(pdfBlob);
 }
 
-/** 出力先フォルダ（帳票出力 > 年収計算 > YYYY年度）を取得・作成 */
 function getOrCreateYearPdfFolder_(fy) {
   let rootFolder = null;
   try {
@@ -133,29 +150,39 @@ function getSubFolderOrCreate_(parent, name) {
   return it.hasNext() ? it.next() : parent.createFolder(name);
 }
 
-/** シートヘッダーの表記揺れ（「（月額）」の有無や全角半角カッコ）を吸収して値を取得 */
 function pickRowVal_(rowMap, candidates, fallback) {
   for (let i = 0; i < candidates.length; i++) {
     const k = candidates[i];
     if (rowMap[k] !== undefined && rowMap[k] !== '') return rowMap[k];
   }
-  const norm = s => String(s || '').replace(/[\s ]/g, '').replace(/（/g, '(').replace(/）/g, ')').replace(/\(月額\)/g, '');
+  const norm = s => String(s || '').replace(/[\s ]/g, '').replace(/（/g, '(').replace(/）/g, ')').replace(/\((?:月額|加算込)\)/g, '');
   const normTargets = candidates.map(norm);
   const keys = Object.keys(rowMap);
   for (let i = 0; i < keys.length; i++) {
-    if (normTargets.indexOf(norm(keys[i])) !== -1 && rowMap[keys[i]] !== '') {
-      return rowMap[keys[i]];
-    }
+    if (normTargets.indexOf(norm(keys[i])) !== -1 && rowMap[keys[i]] !== '') return rowMap[keys[i]];
   }
   return fallback !== undefined ? fallback : '';
 }
 
-/**
- * caps365.jp の公式コーポレートロゴを取得・キャッシュしてHTMLを返す
- * （取得不可環境でも伊瓶サンプルと同一のCAPSクロス＋ロゴタイプSVGをフォールバック描画）
- */
+function alignShiftPeriodHeaderToFy_(rawText, fy, startStr) {
+  const txt = String(rawText || '').trim();
+  if (!txt) return '—';
+  // 2期間以上の記載（期中変更）は期間見出しをそのまま保持
+  const periodMatches = txt.match(/20\d{2}[\/\-]\d{1,2}[\/\-]\d{1,2}\s*[～〜~\-ー－]\s*20\d{2}[\/\-]\d{1,2}[\/\-]\d{1,2}/g);
+  if (periodMatches && periodMatches.length >= 2) return txt;
+
+  const targetPeriod = `${startStr || (fy + '/04/01')}～${fy + 1}/03/31`;
+  return txt.replace(
+    /^(20\d{2})[\/\-](\d{1,2})[\/\-](\d{1,2})\s*[～〜~\-ー－]\s*(20\d{2})[\/\-](\d{1,2})[\/\-](\d{1,2})/m,
+    function(full, y1, m1, d1, y2, m2) {
+      const endYm = Number(y2) * 100 + Number(m2);
+      return endYm <= (Number(fy) * 100 + 3) ? targetPeriod : full;
+    }
+  );
+}
+
 function getCapsCorporateLogoHtml_() {
-  const CACHE_KEY = 'CAPS365_CORP_LOGO_HTML_V3';
+  const CACHE_KEY = 'CAPS365_CORP_LOGO_HTML_V4';
   const cache = CacheService.getScriptCache();
   const cached = cache.get(CACHE_KEY);
   if (cached) return cached;
@@ -167,14 +194,16 @@ function getCapsCorporateLogoHtml_() {
     });
     if (resp.getResponseCode() === 200) {
       const html = resp.getContentText();
-      // ヘッダー領域を優先してカラー版の公式ロゴ画像（SVG/PNG）を探索（白抜きロゴを除外）
-      const headerChunk = (html.match(/<header[\s\S]*?<\/header>/i) || [html])[0];
-      const imgRegex = /<img[^>]+src=["']([^"']+\.(?:svg|png))(?:\?[^"']*)?["'][^>]*>/gi;
-      let m, logoUrl = '';
-      while ((m = imgRegex.exec(headerChunk)) !== null) {
-        const tag = m[0], src = m[1];
-        if (/(white|_w\.|-w\.|wh\.|insta|line|twitter|facebook|banner)/i.test(src)) continue;
-        if (/(logo|caps|キャップス)/i.test(tag)) { logoUrl = src; break; }
+      const chunks = [(html.match(/<header[\s\S]*?<\/header>/i) || [''])[0], html];
+      let logoUrl = '';
+      for (let c = 0; c < chunks.length && !logoUrl; c++) {
+        const imgRegex = /<img[^>]+src=["']([^"']+\.(?:svg|png))(?:\?[^"']*)?["'][^>]*>/gi;
+        let m;
+        while ((m = imgRegex.exec(chunks[c])) !== null) {
+          const tag = m[0], src = m[1];
+          if (/(white|_w\.|-w\.|wh\.|insta|line|twitter|facebook|banner)/i.test(src)) continue;
+          if (/(logo|caps|キャップス)/i.test(tag)) { logoUrl = src; break; }
+        }
       }
       if (logoUrl) {
         if (logoUrl.indexOf('//') === 0) logoUrl = 'https:' + logoUrl;
@@ -194,7 +223,6 @@ function getCapsCorporateLogoHtml_() {
     }
   } catch (e) {}
 
-  // フォールバック：伊瓶サンプルと同一のCAPSコーポレートクロス＋丸アーチ型CAPSロゴSVG
   return `<svg width="152" height="32" viewBox="0 0 190 40" xmlns="http://www.w3.org/2000/svg" style="display:block;">
     <g fill="none" stroke="#DF0050" stroke-width="2.4" stroke-linecap="square" stroke-linejoin="miter">
       <path d="M14 14 V3 H26 V8.5 H19.5 V14 H37 V26 H26"/>
@@ -209,8 +237,11 @@ function getCapsCorporateLogoHtml_() {
   </svg>`;
 }
 
-/** A4縦1ページ・伊瓶先生サンプル完全準拠レイアウトHTMLを生成 */
-function buildPdfHtmlDocument_(fy, rowIndex, r) {
+function buildPdfHtmlDocument_(fy, rowIndex, r, renderOpt) {
+  const ro = renderOpt || {};
+  const isMidChange = !!ro.isMidChange;
+  const titlePrefix = isMidChange ? '【期中変更】' : '';
+
   const fmtN = v => (v === '' || v === null || v === undefined || isNaN(Number(v))) ? '—' : Number(v).toLocaleString('ja-JP');
   const fmtYen = v => fmtN(v) === '—' ? '—' : `${fmtN(v)} 円`;
   const fmtYenZero = v => (v === '' || v === null || v === undefined || isNaN(Number(v))) ? '0 円' : `${Number(v).toLocaleString('ja-JP')} 円`;
@@ -247,50 +278,55 @@ function buildPdfHtmlDocument_(fy, rowIndex, r) {
   const shinTarget = pickRowVal_(r, ['診療報酬改定加算対象', '診療報酬改定加算']) || '—';
   const annualTeiji = pickRowVal_(r, ['確定提示年収', '提示年収']);
   const monthlyTotal = pickRowVal_(r, ['月給総額', '月額合計']);
-  const monthlyKihon = pickRowVal_(r, ['基本給', '基本給（月額）', '基本給(月額)']);
   const monthlyYaku = pickRowVal_(r, ['役職手当', '役職手当（月額）', '役職手当(月額)'], 0);
   const monthlyKasan = pickRowVal_(r, ['診療報酬改定手当', '診療報酬改定手当（月額）', '診療報酬改定手当(月額)'], 0);
-  const monthlyUchi = pickRowVal_(r, ['内加算手当', 'うち内加算手当', '内加算手当（月額）', '内加算手当(月額)'], 0);
+  let monthlyKihon = pickRowVal_(r, ['基本給（加算込）', '基本給', '基本給（月額）', '基本給(月額)']);
+  if ((monthlyKihon === '' || monthlyKihon === null || monthlyKihon === undefined) && monthlyTotal !== '' && !isNaN(Number(monthlyTotal))) {
+    monthlyKihon = Number(monthlyTotal) - (Number(monthlyYaku) || 0) - (Number(monthlyKasan) || 0);
+  }
+  const monthlyUchi = pickRowVal_(r, ['うち内加算手当', '内加算手当', '内加算手当（月額）', '内加算手当(月額)'], 0);
   const weekHrs = pickRowVal_(r, ['週労働時間', '週所定労働時間']);
   const avgHourly = pickRowVal_(r, ['平均時給']);
   const annualRiron = pickRowVal_(r, ['確定理論年収', '理論年収']);
   const yearHrs = pickRowVal_(r, ['年間総労働時間', '年間労働時間']);
 
   const todayStr = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy/MM/dd');
-  const startRaw = fmtDate(pickRowVal_(r, ['適用開始日']));
-  const startStr = startRaw !== '—' ? startRaw : `${fy}/04/01`;
-  const shiftTxt = esc(pickRowVal_(r, ['勤務備考（休憩あり）', '勤務備考']) || '—').replace(/\r?\n/g, '<br>');
+  const startRaw = ro.midChangeDate ? fmtDate(ro.midChangeDate) : fmtDate(pickRowVal_(r, ['適用開始日', '計算シート作成日']));
+  const startStr = (startRaw !== '—' && /^\d{4}\/\d{2}\/\d{2}$/.test(startRaw)) ? startRaw : `${fy}/04/01`;
+  const dateLabel = isMidChange ? '変更適用開始日' : '計算基準日';
+  const alignedShift = alignShiftPeriodHeaderToFy_(pickRowVal_(r, ['勤務備考（休憩あり）', '勤務備考']), fy, startStr);
+  const shiftTxt = esc(alignedShift).replace(/\r?\n/g, '<br>');
   const logoHtml = getCapsCorporateLogoHtml_();
 
   return `<!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><style>
-  @page { size: A4 portrait; margin: 12mm 14mm 10mm; }
-  body { font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; color: #18181B; font-size: 9.2pt; line-height: 1.45; margin: 0; }
-  .top-meta { display: table; width: 100%; border-bottom: 1.5px solid #E4E4E7; padding-bottom: 8px; margin-bottom: 11px; }
+  @page { size: A4 portrait; margin: 11mm 14mm 9mm; }
+  body { font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; color: #18181B; font-size: 9.1pt; line-height: 1.42; margin: 0; }
+  .top-meta { display: table; width: 100%; border-bottom: 1.5px solid #E4E4E7; padding-bottom: 7px; margin-bottom: 10px; }
   .top-left { display: table-cell; vertical-align: bottom; }
   .top-right { display: table-cell; vertical-align: middle; text-align: right; width: 170px; }
   .kicker { font-size: 7.8pt; color: #71717A; font-weight: bold; }
-  .doc-title { font-size: 16pt; font-weight: bold; color: #DF0050; margin: 2px 0 3px; }
+  .doc-title { font-size: 15.5pt; font-weight: bold; color: #DF0050; margin: 2px 0 3px; }
   .sub-meta { font-size: 8pt; color: #52525B; }
-  .sec-h { font-size: 9.8pt; font-weight: bold; border-left: 3.5px solid #DF0050; padding-left: 8px; margin: 11px 0 6px; color: #18181B; }
+  .sec-h { font-size: 9.6pt; font-weight: bold; border-left: 3.5px solid #DF0050; padding-left: 8px; margin: 10px 0 5px; color: #18181B; }
   table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-  th, td { border: 1px solid #E4E4E7; padding: 5px 8px; text-align: left; vertical-align: middle; word-wrap: break-word; }
-  th { background: #FAFAFA; color: #3F3F46; font-weight: bold; width: 22%; font-size: 8.6pt; }
-  td { width: 28%; font-size: 9pt; }
-  .hero-box { border: 1px solid #DF0050; border-left: 4.5px solid #DF0050; background: #FFFFFF; padding: 10px 14px; margin-bottom: 6px; display: table; width: 100%; box-sizing: border-box; }
+  th, td { border: 1px solid #E4E4E7; padding: 4.5px 8px; text-align: left; vertical-align: middle; word-wrap: break-word; }
+  th { background: #FAFAFA; color: #3F3F46; font-weight: bold; width: 22%; font-size: 8.5pt; }
+  td { width: 28%; font-size: 8.9pt; }
+  .hero-box { border: 1px solid #DF0050; border-left: 4.5px solid #DF0050; background: #FFFFFF; padding: 9px 14px; margin-bottom: 5px; display: table; width: 100%; box-sizing: border-box; }
   .hero-cell { display: table-cell; width: 56%; vertical-align: middle; }
   .hero-cell-r { display: table-cell; width: 44%; vertical-align: middle; padding-left: 12px; }
-  .h-lbl { font-size: 8.3pt; font-weight: bold; color: #3F3F46; }
-  .h-val { font-size: 18.5pt; font-weight: bold; color: #DF0050; margin-top: 2px; }
-  .h-val-sub { font-size: 13.5pt; font-weight: bold; color: #18181B; margin-top: 3px; }
-  .shift-box { border: 1px solid #E4E4E7; padding: 8px 10px; font-size: 8.6pt; line-height: 1.55; margin-top: 5px; background: #FFFFFF; }
-  .doc-footer { margin-top: 12px; padding-top: 6px; border-top: 1px solid #E4E4E7; font-size: 7.4pt; color: #71717A; line-height: 1.4; }
+  .h-lbl { font-size: 8.2pt; font-weight: bold; color: #3F3F46; }
+  .h-val { font-size: 18pt; font-weight: bold; color: #DF0050; margin-top: 2px; }
+  .h-val-sub { font-size: 13.2pt; font-weight: bold; color: #18181B; margin-top: 3px; }
+  .shift-box { border: 1px solid #E4E4E7; padding: 7px 10px; font-size: 8.2pt; line-height: 1.48; margin-top: 5px; background: #FFFFFF; }
+  .doc-footer { margin-top: 10px; padding-top: 5px; border-top: 1px solid #E4E4E7; font-size: 7.3pt; color: #71717A; line-height: 1.38; }
 </style></head><body>
   <div class="top-meta">
     <div class="top-left">
       <div class="kicker">社内保管用（DS部・労務部）</div>
-      <div class="doc-title">${fy}年度 常勤医師 年収計算書</div>
-      <div class="sub-meta">計算基準日：${esc(startStr)} ／ 出力日：${todayStr} ／ 参照：${rowIndex}</div>
+      <div class="doc-title">${titlePrefix}${fy}年度 常勤医師 年収計算書</div>
+      <div class="sub-meta">${dateLabel}：${esc(startStr)} ／ 出力日：${todayStr} ／ 参照：${rowIndex}</div>
     </div>
     <div class="top-right">${logoHtml}</div>
   </div>

@@ -1,14 +1,15 @@
 <script>
 /**
  * ============================================================================
- * js_mode_bulk_view.html : ③ 一括計算モード（医師情報[優先]／移行シート切替・既存保護対応）
- * 設計鉄則               : 1ファイル185行以内
+ * js_mode_bulk_view.html : ③ 一括計算モード（PDFドライブ保存トグル横並び明示版）
+ * 設計鉄則               : 1ファイル190行以内
  * ============================================================================
  */
 var ModeBulkView = (function () {
   function renderLayout(host) {
     var prevYr = AppStore.state.prevFiscalYear || (AppStore.getActiveFiscalYear() - 1);
     var curYr = AppStore.getActiveFiscalYear();
+    var drvOn = AppStore.shouldSavePdfToDrive();
 
     host.innerHTML =
       '<div class="card" style="margin-bottom:12px;">' +
@@ -19,6 +20,10 @@ var ModeBulkView = (function () {
             '<span id="bulkSourceMetaBadge" style="font-size:11.5px;font-weight:700;color:#1D4ED8;background:#EFF6FF;border:1px solid #BFDBFE;padding:3px 9px;border-radius:999px;"></span>' +
           '</div>' +
           '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">' +
+            '<label class="bulk-drive-pill ' + (drvOn ? '' : 'is-off') + '" title="外すと各行の「🔍 PDF出力」時にドライブへ保存せず画面プレビュー＆PCダウンロードのみ行います">' +
+              '<input type="checkbox" class="js-pdf-drive-chk" ' + (drvOn ? 'checked' : '') + '>' +
+              '<span>📁 個別PDFをドライブ保存</span>' +
+            '</label>' +
             '<a id="bulkFolderQuickLink" href="#" target="_blank" rel="noopener" class="btn-secondary" style="display:none;color:#047857;border-color:#6EE7B7;">📁 保存先ドライブ</a>' +
             '<button type="button" class="btn-secondary" id="btnBulkRecalc">再計算</button>' +
             '<button type="button" class="btn-secondary" id="btnBulkSave">末尾へ一括転記（既存保護）</button>' +

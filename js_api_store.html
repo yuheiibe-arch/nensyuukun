@@ -1,8 +1,8 @@
 <script>
 /**
  * ============================================================================
- * js_api_store.html : GAS通信・認証状態保持・ClinicHelper / ShiftParser 統合ストア
- * 設計鉄則          : 1ファイル205行以内 / AuthGuard と連動して保護データを管理
+ * js_api_store.html : GAS通信・PDFドライブ保存UI同期・Base64プレビュー対応ストア
+ * 設計鉄則          : 1ファイル235行以内 / 折り返し崩れのない1行ラベルで統一
  * ============================================================================
  */
 var AppStore = (function () {
@@ -14,9 +14,11 @@ var AppStore = (function () {
 
   var initFy = detectDefaultFiscalYear_();
   var _pinToken = '';
+  var _activeBlobUrl = '';
 
   var state = {
     fiscalYear: initFy, prevFiscalYear: initFy - 1, isSyncing: true, activeMode: 'new',
+    savePdfToDrive: true,
     userEmail: '', authExempt: false, authUnlocked: false,
     contracts2026: [], contracts2027: [], busyShifts: [],
     prevRefMap: { byMedNo: {}, byNormName: {} }, clinicsMaster: [], clinicList: [], listeners: []
@@ -26,6 +28,54 @@ var AppStore = (function () {
   function getDefaultDates() {
     var fy = getActiveFiscalYear();
     return { fiscalYear: fy, prevFiscalYear: fy - 1, startDate: fy + '-04-01', endDate: (fy + 1) + '-03-31', midDate: fy + '-07-01' };
+  }
+
+  function shouldSavePdfToDrive() {
+    return !!state.savePdfToDrive;
+  }
+
+  /** PDFボタン直上に置く1行完結の「Googleドライブ自動保存」カードHTMLを生成 */
+  function buildDriveSaveOptionHtml(boxId) {
+    var on = !!state.savePdfToDrive;
+    return '<div class="pdf-drive-opt-card js-pdf-drive-card ' + (on ? '' : 'is-off') + '" id="' + (boxId || '') + '">' +
+      '<label class="pdf-drive-opt-top">' +
+        '<span class="pdf-drive-opt-lbl">' +
+          '<input type="checkbox" class="js-pdf-drive-chk" ' + (on ? 'checked' : '') + '>' +
+          '<span>📁 ドライブにPDFを自動保存</span>' +
+        '</span>' +
+        '<span class="pdf-drive-opt-badge js-pdf-drive-badge">' + (on ? 'ON' : 'OFF') + '</span>' +
+      '</label>' +
+      '<div class="pdf-drive-opt-desc js-pdf-drive-desc">' +
+        (on ? '「年収計算 ＞ 年度フォルダ」へ保存＋プレビュー'
+            : 'ドライブ未保存（画面確認＆PC保存のみ）') +
+      '</div>' +
+    '</div>';
+  }
+
+  function syncDriveSaveUI() {
+    var on = !!state.savePdfToDrive;
+    document.querySelectorAll('.js-pdf-drive-chk').forEach(function (cb) { cb.checked = on; });
+    document.querySelectorAll('.js-pdf-drive-card').forEach(function (card) { card.classList.toggle('is-off', !on); });
+    document.querySelectorAll('.bulk-drive-pill').forEach(function (pill) { pill.classList.toggle('is-off', !on); });
+    document.querySelectorAll('.js-pdf-drive-badge').forEach(function (b) {
+      b.textContent = on ? 'ON' : 'OFF';
+    });
+    document.querySelectorAll('.js-pdf-drive-desc').forEach(function (d) {
+      d.textContent = on
+        ? '「年収計算 ＞ 年度フォルダ」へ保存＋プレビュー'
+        : 'ドライブ未保存（画面確認＆PC保存のみ）';
+    });
+  }
+
+  function ensureNewTabDriveBoxMounted_() {
+    var sfx = document.getElementById('newPdfSuffix');
+    if (!sfx || document.getElementById('newDriveOptCard')) return;
+    var fieldEl = sfx.closest('.field') || sfx.parentElement;
+    if (!fieldEl || !fieldEl.parentElement) return;
+    var holder = document.createElement('div');
+    holder.innerHTML = buildDriveSaveOptionHtml('newDriveOptCard');
+    fieldEl.parentElement.insertBefore(holder.firstChild, fieldEl);
+    syncDriveSaveUI();
   }
 
   function setPinToken(pin, silent) {
@@ -50,6 +100,15 @@ var AppStore = (function () {
 
   function runGas(fnName) {
     var args = Array.prototype.slice.call(arguments, 1);
+    if (fnName === 'exportPdfBySheetRow') {
+      var optArg = Object.assign({}, args[2] || {});
+      if (optArg.saveToDrive === undefined) optArg.saveToDrive = shouldSavePdfToDrive();
+      args[2] = optArg;
+    } else if (fnName === 'exportAllYearPdfs' && !shouldSavePdfToDrive()) {
+      if (!window.confirm('現在「ドライブにPDFを自動保存」のチェックが外れています。\n一括出力は件数が多いためGoogleドライブへ保存されます。実行しますか？')) {
+        return Promise.reject(new Error('キャンセルしました'));
+      }
+    }
     return new Promise(function(resolve, reject) {
       if (typeof google === 'undefined' || !google.script || !google.script.run) { reject(new Error('GAS環境外')); return; }
       google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[fnName].apply(null, args);
@@ -62,7 +121,7 @@ var AppStore = (function () {
     var el = document.createElement('div');
     el.className = 'toast'; el.textContent = msg;
     area.appendChild(el);
-    setTimeout(function() { el.remove(); }, 3200);
+    setTimeout(function() { el.remove(); }, 3600);
   }
 
   function fmtYen(n) {
@@ -95,6 +154,8 @@ var AppStore = (function () {
         var meta = ClinicHelper.getClinicMeta(clinicsMaster, d['主務拠点']);
         if (meta && meta.area && meta.base) d['主務拠点'] = meta.base;
       }
+      d._fullShiftText = d['勤務備考'] || '';
+      d._fullShiftBreakText = d['勤務備考（休憩あり）'] || '';
       if (typeof ShiftParser !== 'undefined') {
         if (d['勤務備考（休憩あり）']) d['勤務備考（休憩あり）'] = ShiftParser.extractActivePeriodText(d['勤務備考（休憩あり）']);
         if (d['勤務備考']) d['勤務備考'] = ShiftParser.extractActivePeriodText(d['勤務備考']);
@@ -103,21 +164,43 @@ var AppStore = (function () {
     });
   }
 
+  function base64ToBlobUrl_(b64) {
+    if (_activeBlobUrl) { try { URL.revokeObjectURL(_activeBlobUrl); } catch (e) {} _activeBlobUrl = ''; }
+    var bin = atob(b64), len = bin.length, bytes = new Uint8Array(len);
+    for (var i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    _activeBlobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    return _activeBlobUrl;
+  }
+
   function openPdfPreview(pdfRes) {
     if (!pdfRes) return;
     var modal = document.getElementById('pdfPreviewModal'), frame = document.getElementById('pdfPreviewFrame');
     var titleEl = document.getElementById('pdfModalTitle'), extLink = document.getElementById('pdfModalExternalLink');
-    var folderLink = document.getElementById('pdfModalFolderLink');
+    var folderLink = document.getElementById('pdfModalFolderLink'), badgeEl = document.getElementById('pdfModalStatusBadge');
     if (!modal || !frame) { if (pdfRes.url) window.open(pdfRes.url, '_blank'); return; }
 
-    var fileId = pdfRes.fileId || ((String(pdfRes.url || '').match(/\/d\/([a-zA-Z0-9_-]+)/) || [])[1] || '');
-    var previewUrl = fileId ? ('https://drive.google.com/file/d/' + fileId + '/preview') : pdfRes.url;
-    titleEl.textContent = pdfRes.fileName || '年収計算書.pdf';
-    extLink.href = pdfRes.url || previewUrl;
-    if (folderLink) {
-      if (pdfRes.folderUrl) { folderLink.href = pdfRes.folderUrl; folderLink.style.display = 'inline-flex'; }
-      else folderLink.style.display = 'none';
+    var isLocalOnly = (pdfRes.savedToDrive === false && pdfRes.base64Pdf);
+    var previewUrl = '';
+    if (isLocalOnly) {
+      previewUrl = base64ToBlobUrl_(pdfRes.base64Pdf);
+      if (badgeEl) { badgeEl.textContent = 'プレビューのみ（ドライブ未保存）'; badgeEl.style.background = '#2563EB'; }
+      extLink.href = previewUrl;
+      extLink.setAttribute('download', pdfRes.fileName || '年収計算書.pdf');
+      extLink.textContent = '⬇ PCへダウンロード';
+      if (folderLink) folderLink.style.display = 'none';
+    } else {
+      var fileId = pdfRes.fileId || ((String(pdfRes.url || '').match(/\/d\/([a-zA-Z0-9_-]+)/) || [])[1] || '');
+      previewUrl = fileId ? ('https://drive.google.com/file/d/' + fileId + '/preview') : pdfRes.url;
+      if (badgeEl) { badgeEl.textContent = 'PDF出力完了（ドライブ保存済）'; badgeEl.style.background = '#10B981'; }
+      extLink.removeAttribute('download');
+      extLink.href = pdfRes.url || previewUrl;
+      extLink.textContent = '↗ 別タブでPDFを開く';
+      if (folderLink) {
+        if (pdfRes.folderUrl) { folderLink.href = pdfRes.folderUrl; folderLink.style.display = 'inline-flex'; }
+        else folderLink.style.display = 'none';
+      }
     }
+    titleEl.textContent = pdfRes.fileName || '年収計算書.pdf';
     frame.src = previewUrl;
     modal.style.display = 'flex';
   }
@@ -131,13 +214,14 @@ var AppStore = (function () {
   function renderPdfResultCard(slotId, pdfRes) {
     var box = document.getElementById(slotId);
     if (!box || !pdfRes) return;
-    var hasFolder = !!pdfRes.folderUrl;
+    var isLocal = (pdfRes.savedToDrive === false);
+    var hasFolder = !isLocal && !!pdfRes.folderUrl;
     box.style.display = 'block'; box.className = 'pdf-ready-box';
     box.innerHTML =
-      '<div class="pdf-ready-name">📄 ' + escHtml(pdfRes.fileName || 'PDF出力済') + '（同名上書き済）</div>' +
+      '<div class="pdf-ready-name">📄 ' + escHtml(pdfRes.fileName || 'PDF出力済') + (isLocal ? '（ドライブ未保存）' : '（ドライブ保存済）') + '</div>' +
       '<div class="' + (hasFolder ? 'pdf-ready-actions-3' : 'pdf-ready-actions') + '">' +
-        '<button type="button" class="btn-secondary" data-reopen-pdf="1" style="padding:5px 6px;font-size:11px;">🔍 プレビュー</button>' +
-        '<a href="' + escHtml(pdfRes.url || '#') + '" target="_blank" rel="noopener" class="btn-secondary" style="padding:5px 6px;font-size:11px;color:#1D4ED8;border-color:#93C5FD;">↗ PDFを開く</a>' +
+        '<button type="button" class="btn-secondary" data-reopen-pdf="1" style="padding:5px 6px;font-size:11px;">🔍 プレビュー' + (isLocal ? ' / DL' : '') + '</button>' +
+        (!isLocal ? '<a href="' + escHtml(pdfRes.url || '#') + '" target="_blank" rel="noopener" class="btn-secondary" style="padding:5px 6px;font-size:11px;color:#1D4ED8;border-color:#93C5FD;">↗ PDFを開く</a>' : '') +
         (hasFolder ? '<a href="' + escHtml(pdfRes.folderUrl) + '" target="_blank" rel="noopener" class="btn-secondary" style="padding:5px 6px;font-size:11px;color:#047857;border-color:#6EE7B7;">📁 保存先フォルダ</a>' : '') +
       '</div>';
     var btn = box.querySelector('[data-reopen-pdf]');
@@ -189,19 +273,33 @@ var AppStore = (function () {
     });
     document.querySelectorAll('.mode-view').forEach(function(sec) { sec.classList.toggle('is-active', sec.id === 'view-' + modeKey); });
     notifyDataReady();
+    syncDriveSaveUI();
   }
 
   function switchMode(modeKey) {
-    if (typeof AuthGuard !== 'undefined' && AuthGuard.guardSwitchMode) {
-      AuthGuard.guardSwitchMode(modeKey);
-    } else {
-      switchModeDirect(modeKey);
-    }
+    if (typeof AuthGuard !== 'undefined' && AuthGuard.guardSwitchMode) AuthGuard.guardSwitchMode(modeKey);
+    else switchModeDirect(modeKey);
   }
 
   onDomReady(function() {
     installCalcOverlapGuard_();
     document.querySelectorAll('.mode-tab').forEach(function(btn) { btn.addEventListener('click', function() { switchMode(btn.dataset.mode); }); });
+
+    document.addEventListener('change', function(e) {
+      if (e.target && e.target.classList && e.target.classList.contains('js-pdf-drive-chk')) {
+        state.savePdfToDrive = !!e.target.checked;
+        syncDriveSaveUI();
+        showToast(state.savePdfToDrive
+          ? '📁 PDF出力：Googleドライブ自動保存【ON】'
+          : '👁️ PDF出力：ドライブ未保存【画面確認＆PC保存のみ】');
+      }
+    });
+
+    var newHost = document.getElementById('newWorkspaceHost');
+    if (newHost) {
+      new MutationObserver(ensureNewTabDriveBoxMounted_).observe(newHost, { childList: true });
+    }
+
     var relBtn = document.getElementById('btnReloadMaster');
     if (relBtn) relBtn.addEventListener('click', function() { refreshAllData().then(function() { showToast('最新の拠点・医師マスタを同期しました'); }); });
     var pClose = document.getElementById('pdfModalCloseBtn');
@@ -213,6 +311,7 @@ var AppStore = (function () {
 
   return {
     state: state, getActiveFiscalYear: getActiveFiscalYear, getDefaultDates: getDefaultDates,
+    shouldSavePdfToDrive: shouldSavePdfToDrive, buildDriveSaveOptionHtml: buildDriveSaveOptionHtml, syncDriveSaveUI: syncDriveSaveUI,
     setPinToken: setPinToken, clearPinAuth: clearPinAuth,
     onDomReady: onDomReady, runGas: runGas, showToast: showToast, fmtYen: fmtYen, escHtml: escHtml,
     onDataReady: onDataReady, refreshAllData: refreshAllData, switchMode: switchMode, switchModeDirect: switchModeDirect,

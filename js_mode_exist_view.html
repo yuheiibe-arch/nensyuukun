@@ -1,197 +1,269 @@
 <script>
 /**
  * ============================================================================
- * js_mode_exist_view.html : ② 既存常勤モード 3ペイン描画（開院日ロック完全連動版）
- * 設計鉄則                : 1ファイル215行以内 / 契約開始日時点で未開院の拠点は除外
+ * js_mode_exist_view.html : ② 既存常勤 3ペイン描画（はみ出し・改行崩れ完全解消版）
+ * 設計鉄則                : 1ファイル220行以内 / 狭い左カラムでも文字割れゼロ
  * ============================================================================
  */
 var ModeExistView = (function () {
   function getExistRefDate_() {
-    var el = document.getElementById('existStartDate');
-    return (el && el.value) ? el.value : AppStore.getDefaultDates().startDate;
+    var midBox = document.getElementById('existMidMetaBox');
+    var midEl = document.getElementById('existMidChangeDate');
+    var stEl = document.getElementById('existStartDate');
+    if (midBox && midBox.style.display !== 'none' && midEl && midEl.value) return midEl.value;
+    return (stEl && stEl.value) ? stEl.value : AppStore.getDefaultDates().startDate;
   }
 
   function renderLayout(host) {
     var prevYr = AppStore.state.prevFiscalYear || (AppStore.getActiveFiscalYear() - 1);
     var curYr = AppStore.getActiveFiscalYear();
 
+    host.setAttribute('data-opmode', 'normal');
     host.innerHTML =
-      '<div class="cockpit-3pane">' +
-        '<div class="pane-stack">' +
-          '<div class="card">' +
-            '<div class="card-head">' +
-              '<h2 class="card-title">対象医師・昇給条件</h2>' +
-              '<div class="seg-group" id="existSourceSeg">' +
-                '<button type="button" class="seg-btn is-active" data-src="prev">' + prevYr + '在籍</button>' +
-                '<button type="button" class="seg-btn" data-src="target">' + curYr + '登録済</button>' +
-              '</div>' +
-            '</div>' +
-            '<div class="card-body">' +
-              '<div style="display:flex;gap:6px;margin-bottom:6px;align-items:center;">' +
-                '<select id="existDoctorSelect" style="flex:1;padding:6px 8px;border-radius:6px;border:1px solid var(--border-strong);font-weight:700;"></select>' +
-                '<button type="button" class="btn-ghost" id="btnExistPrev" style="padding:4px 9px;">←</button>' +
-                '<button type="button" class="btn-ghost" id="btnExistNext" style="padding:4px 9px;">→</button>' +
-              '</div>' +
-              '<div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-500);margin-bottom:10px;">' +
-                '<span id="existPrevRefBadge">前年度：—</span>' +
-                '<span id="existProgressLabel" class="num">0 / 0</span>' +
-              '</div>' +
+      '<div class="exist-mode-switcher" id="existOpModeSeg">' +
+        '<button type="button" class="exist-mode-card-btn seg-btn is-active" data-opmode="normal">' +
+          '<span class="exist-mode-ico">📅</span>' +
+          '<span class="exist-mode-txt">' +
+            '<b>通常改定モード（次年度更新・評価昇給）</b>' +
+            '<small>人事評価（S〜D）や次年度更新の年収試算・台帳保存</small>' +
+          '</span>' +
+          '<span class="exist-mode-pill" id="pillOpNormal">選択中</span>' +
+        '</button>' +
+        '<button type="button" class="exist-mode-card-btn seg-btn" data-opmode="midchange">' +
+          '<span class="exist-mode-ico">🔄</span>' +
+          '<span class="exist-mode-txt">' +
+            '<b>期中変更モード（年度途中の契約変更・医師情報連動）</b>' +
+            '<small>『医師情報』・勤怠シート・『年収くん』台帳を一括更新＋【期中変更】PDF出力</small>' +
+          '</span>' +
+          '<span class="exist-mode-pill" id="pillOpMid">切替</span>' +
+        '</button>' +
+      '</div>' +
 
-              '<div class="form-grid">' +
-                '<div class="field"><label>医師氏名</label><input type="text" id="existName" readonly></div>' +
-                '<div class="field"><label>医籍番号</label><input type="text" id="existMedNo" readonly></div>' +
-                '<div class="field"><label>前年度基本時給</label><input type="number" id="existPrevWage" step="50"></div>' +
-                '<div class="field"><label>人事評価</label>' +
-                  '<select id="existEvalRank">' +
-                    '<option value="C">C (0%)</option>' +
-                    '<option value="S">S (+1.80%)</option>' +
-                    '<option value="A">A (+1.45%)</option>' +
-                    '<option value="B">B (+1.20%)</option>' +
-                    '<option value="D">D (-1.80%)</option>' +
-                  '</select>' +
-                '</div>' +
-                '<div class="field"><label>生年月日</label><input type="date" id="existBirthDate"></div>' +
-                '<div class="field"><label>免許取得年</label><input type="number" id="existGradYear"></div>' +
-                '<div class="field"><label>入職日</label><input type="text" id="existHireDate"></div>' +
-                '<div class="field"><label>契約開始日</label><input type="date" id="existStartDate"></div>' +
-                '<div class="field"><label>管理就任日（期中）</label><input type="date" id="existKanriDate"></div>' +
-                '<div class="field"><label>主務拠点</label><select id="existMainClinic"></select></div>' +
-                '<div class="field"><label>時給手入力（任意）</label><input type="number" id="existWageOverride" step="50" placeholder="自動算出"></div>' +
-                '<div class="field"><label>変更メモ</label><input type="text" id="existReason"></div>' +
-              '</div>' +
-
-              '<div class="req-cond-box is-complete" style="margin-top:12px;">' +
-                '<div class="req-cond-head"><span>祝日・年末年始勤務条件</span><span class="req-badge">必須確認</span></div>' +
-                '<div class="req-row">' +
-                  '<span>祝日勤務</span>' +
-                  '<div class="req-choice-group">' +
-                    '<button type="button" class="req-choice-btn" data-ex-req="hol" data-val="no">勤務なし</button>' +
-                    '<button type="button" class="req-choice-btn" data-ex-req="hol" data-val="yes">勤務あり</button>' +
-                  '</div>' +
-                '</div>' +
-                '<div class="req-row">' +
-                  '<span>年末年始勤務</span>' +
-                  '<div class="req-choice-group">' +
-                    '<button type="button" class="req-choice-btn" data-ex-req="nen" data-val="no">勤務なし</button>' +
-                    '<button type="button" class="req-choice-btn" data-ex-req="nen" data-val="yes">勤務あり</button>' +
-                  '</div>' +
-                '</div>' +
-              '</div>' +
-
-              '<div class="filter-pills" style="margin-top:12px;">' +
-                '<label class="f-pill" id="exPillMgr"><input type="checkbox" id="existIsMgr">管理医師</label>' +
-                '<label class="f-pill" id="exPillShin"><input type="checkbox" id="existShinryo">改定加算 3.2%</label>' +
-              '</div>' +
-              '<div id="existCalcChips" class="chip-row"></div>' +
-              '<div id="existShinryoAlert" class="alert-soft" style="display:none;"></div>' +
-            '</div>' +
-          '</div>' +
+      '<div class="exist-theme-shell">' +
+        '<div id="existMidSafetyNote" class="mid-safety-strip" style="display:none;">' +
+          '<span>🟠 【期中変更モード】編集中（所属エリア内の拠点のみ表示）</span>' +
+          '<span>🛡️ 右下の確定ボタンを押すまでシートは書き換わりません</span>' +
         '</div>' +
 
-        '<div class="pane-stack">' +
-          '<div class="card">' +
-            '<div class="card-head">' +
-              '<h2 class="card-title">契約シフト調整</h2>' +
-              '<div class="seg-group" id="existBuildModeSeg">' +
-                '<button type="button" class="seg-btn is-active" data-ebmode="free">契約シフト編集</button>' +
-                '<button type="button" class="seg-btn" data-ebmode="vacancy">空き枠から追加</button>' +
-              '</div>' +
-            '</div>' +
-            '<div class="card-body">' +
-              '<div class="area-bar-box">' +
-                '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">' +
-                  '<span class="area-bar-label">🌐 エリア切替：</span>' +
-                  '<div id="existAreaSeg" class="area-switch-row"></div>' +
+        '<div class="cockpit-3pane">' +
+          /* 左ペイン */
+          '<div class="pane-stack">' +
+            '<div class="card">' +
+              '<div class="card-head">' +
+                '<h2 class="card-title" id="existPane1Title">対象医師・昇給条件</h2>' +
+                '<div class="seg-group" id="existSourceSeg">' +
+                  '<button type="button" class="seg-btn is-active" data-src="prev">' + prevYr + '年度</button>' +
+                  '<button type="button" class="seg-btn" data-src="target">' + curYr + '年度</button>' +
                 '</div>' +
               '</div>' +
-              '<div id="existGroupBar" class="filter-pills" style="margin-bottom:12px;"></div>' +
-              '<div id="existShiftList"></div>' +
+              '<div class="card-body">' +
+                /* はみ出しゼロの医師セレクタ＋矢印ボタン */
+                '<div class="exist-doc-picker-row">' +
+                  '<select id="existDoctorSelect"></select>' +
+                  '<button type="button" class="btn-ghost exist-nav-arrow" id="btnExistPrev" title="前の医師">←</button>' +
+                  '<button type="button" class="btn-ghost exist-nav-arrow" id="btnExistNext" title="次の医師">→</button>' +
+                '</div>' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--ink-500);margin-bottom:10px;gap:6px;">' +
+                  '<span id="existPrevRefBadge" style="white-space:nowrap;">前年度：—</span>' +
+                  '<span id="existProgressLabel" class="num" style="white-space:nowrap;">0 / 0</span>' +
+                '</div>' +
 
-              '<div class="gauge-wrap">' +
-                '<div class="gauge-top">' +
-                  '<div style="display:flex;align-items:center;gap:8px;">' +
-                    '<span style="font-size:12.5px;font-weight:700;color:var(--ink-700);">週労働時間</span>' +
-                    '<button type="button" class="mini-unlock-btn" id="btnExistUnlockMinHours">24h下限解除 (20h〜)</button>' +
+                '<div id="existMidMetaBox" style="display:none;">' +
+                  '<div class="mid-doc-summary-card">' +
+                    '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
+                      '<span id="existMidSummaryName" style="font-size:15px;font-weight:700;color:#0F172A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">—</span>' +
+                      '<span id="existMidAreaTag" class="mid-area-lock-tag">関東固定</span>' +
+                    '</div>' +
+                    '<div id="existMidSummaryMeta" class="mid-meta-pills"></div>' +
+                    '<div class="mid-target-box">' +
+                      '<span class="mid-target-lbl">📌 『医師情報』書換対象シート・行</span>' +
+                      '<span id="existIshiRowBadge" class="mid-target-val">確認中...</span>' +
+                    '</div>' +
                   '</div>' +
-                  '<div style="display:flex;align-items:center;gap:8px;">' +
-                    '<span id="existHrsStatusBadge" class="hrs-status-pill">—</span>' +
-                    '<span class="week-hrs-big num" id="existGaugeLabel">0 時間</span>' +
+
+                  '<div class="mid-date-focus-box">' +
+                    '<label for="existMidChangeDate"><b>📅 変更適用開始日</b><span>※前日で前期間を自動終了</span></label>' +
+                    '<input type="date" id="existMidChangeDate">' +
                   '</div>' +
                 '</div>' +
-                '<div class="gauge-track"><div class="gauge-bar-fill" id="existGaugeFill"></div></div>' +
-              '</div>' +
 
-              '<div class="field" style="margin-top:14px;">' +
-                '<label>確定シフト備考（契約期間・期中変更・手調整用）</label>' +
-                '<textarea id="existRawShiftText" class="shift-memo-ta" rows="8"></textarea>' +
+                '<div class="form-grid" id="existNormalFormGrid">' +
+                  '<div class="field"><label>医師氏名</label><input type="text" id="existName" readonly></div>' +
+                  '<div class="field"><label>医籍番号</label><input type="text" id="existMedNo" readonly></div>' +
+                  '<div class="field"><label id="lblExistPrevWage">前年度基本時給</label><input type="number" id="existPrevWage" step="50"></div>' +
+                  '<div class="field" id="wrapExistEvalRank"><label>人事評価</label>' +
+                    '<select id="existEvalRank">' +
+                      '<option value="C">C (0%)</option><option value="S">S (+1.80%)</option><option value="A">A (+1.45%)</option><option value="B">B (+1.20%)</option><option value="D">D (-1.80%)</option>' +
+                    '</select>' +
+                  '</div>' +
+                  '<div class="field"><label>生年月日</label><input type="date" id="existBirthDate"></div>' +
+                  '<div class="field"><label>免許取得年</label><input type="number" id="existGradYear"></div>' +
+                  '<div class="field"><label>入職日</label><input type="text" id="existHireDate"></div>' +
+                  '<div class="field" id="wrapExistStartDate"><label>契約開始日</label><input type="date" id="existStartDate"></div>' +
+                '</div>' +
+
+                '<details id="existExtraCondDrawer" class="mid-extra-drawer" open>' +
+                  '<summary>⚙️ 祝日・年末年始・主務・管理メモ</summary>' +
+                  '<div class="mid-extra-inner">' +
+                    '<div class="form-grid" style="margin-bottom:10px;">' +
+                      '<div class="field"><label>主務拠点（同エリア）</label><select id="existMainClinic"></select></div>' +
+                      '<div class="field"><label>管理就任日（期中）</label><input type="date" id="existKanriDate"></div>' +
+                      '<div class="field"><label>時給特例手入力</label><input type="number" id="existWageOverride" step="50" placeholder="変更なし"></div>' +
+                      '<div class="field"><label>変更理由・メモ</label><input type="text" id="existReason"></div>' +
+                    '</div>' +
+                    '<div class="req-cond-box is-complete">' +
+                      '<div class="req-row"><span>祝日勤務</span><div class="req-choice-group">' +
+                        '<button type="button" class="req-choice-btn" data-ex-req="hol" data-val="no">勤務なし</button>' +
+                        '<button type="button" class="req-choice-btn" data-ex-req="hol" data-val="yes">勤務あり</button>' +
+                      '</div></div>' +
+                      '<div class="req-row"><span>年末年始勤務</span><div class="req-choice-group">' +
+                        '<button type="button" class="req-choice-btn" data-ex-req="nen" data-val="no">勤務なし</button>' +
+                        '<button type="button" class="req-choice-btn" data-ex-req="nen" data-val="yes">勤務あり</button>' +
+                      '</div></div>' +
+                    '</div>' +
+                    '<div class="filter-pills" style="margin-top:10px;">' +
+                      '<label class="f-pill" id="exPillMgr"><input type="checkbox" id="existIsMgr">管理医師</label>' +
+                      '<label class="f-pill" id="exPillShin"><input type="checkbox" id="existShinryo">改定加算 3.2%</label>' +
+                    '</div>' +
+                  '</div>' +
+                '</details>' +
+
+                '<div id="existCalcChips" class="chip-row"></div>' +
+                '<div id="existShinryoAlert" class="alert-soft" style="display:none;"></div>' +
               '</div>' +
             '</div>' +
           '</div>' +
-        '</div>' +
 
-        '<div class="sticky-col">' +
-          '<div class="card">' +
-            '<div class="comp-hero">' +
-              '<div class="comp-kicker">改定後 確定提示年収</div>' +
-              '<div class="comp-annual num" id="existHeroAnnual">—</div>' +
-              '<div class="comp-monthly num">' +
-                '<span id="existHeroDiff">前年比：—</span>' +
-                '<span id="existHeroMonthly">月給：—</span>' +
+          /* 中央ペイン */
+          '<div class="pane-stack">' +
+            '<div class="card">' +
+              '<div class="card-head">' +
+                '<div style="display:flex;align-items:center;gap:8px;">' +
+                  '<h2 class="card-title" id="existShiftCardTitle">契約シフト調整</h2>' +
+                  '<span id="existCenterAreaBadge" class="mid-area-lock-tag">関東エリア限定</span>' +
+                '</div>' +
+                '<div class="seg-group" id="existBuildModeSeg">' +
+                  '<button type="button" class="seg-btn is-active" data-ebmode="free">契約シフト編集</button>' +
+                  '<button type="button" class="seg-btn" data-ebmode="vacancy">空き枠から追加</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="card-body">' +
+                '<div id="existGroupBar" class="filter-pills" style="margin-bottom:10px;"></div>' +
+                '<div id="existShiftList"></div>' +
+
+                '<div class="gauge-wrap">' +
+                  '<div class="gauge-top">' +
+                    '<div style="display:flex;align-items:center;gap:8px;">' +
+                      '<span style="font-size:12.5px;font-weight:700;color:var(--ink-700);">変更後 週労働時間</span>' +
+                      '<button type="button" class="mini-unlock-btn" id="btnExistUnlockMinHours">24h下限解除 (20h〜)</button>' +
+                    '</div>' +
+                    '<div style="display:flex;align-items:center;gap:8px;">' +
+                      '<span id="existHrsStatusBadge" class="hrs-status-pill">—</span>' +
+                      '<span class="week-hrs-big num" id="existGaugeLabel">0 時間</span>' +
+                    '</div>' +
+                  '</div>' +
+                  '<div class="gauge-track"><div class="gauge-bar-fill" id="existGaugeFill"></div></div>' +
+                '</div>' +
+
+                '<details class="mid-preview-drawer" id="existPreviewDrawer" open style="margin-top:14px;">' +
+                  '<summary id="lblExistRawShift">📝 書き換え後シフト文面プレビュー（クリックで開閉）</summary>' +
+                  '<div style="margin-top:8px;">' +
+                    '<div id="existCurrentIshiBox" style="display:none;margin-bottom:10px;">' +
+                      '<label style="font-size:11px;font-weight:700;color:#64748B;display:block;margin-bottom:3px;">変更前（現在の『医師情報』記載・読み取り専用）</label>' +
+                      '<textarea id="existCurrentIshiText" class="shift-memo-ta" rows="4" readonly style="background:#F8FAFC;color:#64748B;font-size:11.5px;"></textarea>' +
+                    '</div>' +
+                    '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;">' +
+                      '<span style="font-size:11px;font-weight:700;color:#1E40AF;">反映される契約シフト備考</span>' +
+                      '<button type="button" class="btn-ghost" id="btnResetExistMemo" style="display:none;padding:2px 8px;font-size:11px;">自動生成に戻す</button>' +
+                    '</div>' +
+                    '<textarea id="existRawShiftText" class="shift-memo-ta" rows="8"></textarea>' +
+                  '</div>' +
+                '</details>' +
               '</div>' +
             '</div>' +
-            '<table class="kv-table">' +
-              '<tr><th>週所定労働時間</th><td class="num" id="existKvWeekHrs" style="font-size:14px;color:var(--blue);">—</td></tr>' +
-              '<tr><th>当年度 基本時給</th><td class="num" id="existKvBaseWage">—</td></tr>' +
-              '<tr><th>定昇 / 評価昇給</th><td class="num" id="existKvRaises">—</td></tr>' +
-              '<tr><th>基本給（月額）</th><td class="num" id="existKvKihon">—</td></tr>' +
-              '<tr><th>役職手当（月額）</th><td class="num" id="existKvYaku">—</td></tr>' +
-              '<tr><th>診療報酬改定手当</th><td class="num" id="existKvKasan">—</td></tr>' +
-              '<tr><th>内加算手当</th><td class="num" id="existKvUchi">—</td></tr>' +
-              '<tr><th>平均時給</th><td class="num" id="existKvAvgWage">—</td></tr>' +
-              '<tr><th>確定理論年収</th><td class="num" id="existKvRiron">—</td></tr>' +
-            '</table>' +
-            '<div class="card-body">' +
-              '<div class="field" style="margin-bottom:10px;">' +
-                '<label>別名サフィックス（空欄＝同名上書き）</label>' +
-                '<input type="text" id="existPdfSuffix" placeholder="空欄なら既存PDFを上書き更新">' +
+          '</div>' +
+
+          /* 右ペイン */
+          '<div class="sticky-col">' +
+            '<div class="card">' +
+              '<div class="comp-hero">' +
+                '<div class="comp-kicker" id="existHeroKicker">改定後 確定提示年収</div>' +
+                '<div class="comp-annual num" id="existHeroAnnual">—</div>' +
+                '<div class="comp-monthly num"><span id="existHeroDiff">前年比：—</span><span id="existHeroMonthly">月給：—</span></div>' +
               '</div>' +
-              '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">' +
-                '<button type="button" class="btn-secondary" id="btnSaveExist">シート保存</button>' +
-                '<button type="button" class="btn-primary" id="btnSaveAndPdfExist">保存 ＆ PDF出力</button>' +
+              '<table class="kv-table">' +
+                '<tr><th>週所定労働時間</th><td class="num" id="existKvWeekHrs" style="font-size:14px;color:var(--blue);">—</td></tr>' +
+                '<tr><th>適用 基本時給</th><td class="num" id="existKvBaseWage">—</td></tr>' +
+                '<tr><th>定昇 / 評価昇給</th><td class="num" id="existKvRaises">—</td></tr>' +
+                '<tr><th>基本給（月額）</th><td class="num" id="existKvKihon">—</td></tr>' +
+                '<tr><th>役職手当（月額）</th><td class="num" id="existKvYaku">—</td></tr>' +
+                '<tr><th>診療報酬改定手当</th><td class="num" id="existKvKasan">—</td></tr>' +
+                '<tr><th>内加算手当</th><td class="num" id="existKvUchi">—</td></tr>' +
+                '<tr><th>平均時給</th><td class="num" id="existKvAvgWage">—</td></tr>' +
+                '<tr><th>確定理論年収</th><td class="num" id="existKvRiron">—</td></tr>' +
+              '</table>' +
+              '<div class="card-body">' +
+                AppStore.buildDriveSaveOptionHtml('existDriveOptCard') +
+
+                '<div class="field" style="margin-bottom:10px;">' +
+                  '<label>PDFファイル名 追記メモ（任意）</label>' +
+                  '<input type="text" id="existPdfSuffix" placeholder="空欄＝標準名（例：案A など追記可）">' +
+                '</div>' +
+
+                '<div id="existNormalActionBox">' +
+                  '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">' +
+                    '<button type="button" class="btn-secondary" id="btnSaveExist">シート保存</button>' +
+                    '<button type="button" class="btn-primary" id="btnSaveAndPdfExist">保存 ＆ PDF出力</button>' +
+                  '</div>' +
+                  '<button type="button" class="btn-ghost" id="btnSaveAndNextExist" style="width:100%;">保存して次の医師へ →</button>' +
+                '</div>' +
+
+                '<div id="existMidActionBox" style="display:none;">' +
+                  '<button type="button" class="btn-primary mid-commit-btn" id="btnCommitMidChangeIshi">' +
+                    '🔥 期中変更を確定 ＆ PDF出力' +
+                  '</button>' +
+                '</div>' +
+
+                '<div id="existPdfResultSlot" style="display:none;margin-top:8px;"></div>' +
+
+                '<div class="labor-link-box" style="margin-top:14px;padding:11px 12px;border:1px dashed #94A3B8;border-radius:8px;background:#F8FAFC;">' +
+                  '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
+                    '<span style="font-size:12px;font-weight:700;color:#1E293B;">📮 労務に連携</span>' +
+                    '<span style="font-size:10px;font-weight:700;color:#6D28D9;background:#EDE9FE;padding:2px 7px;border-radius:999px;">今後搭載予定</span>' +
+                  '</div>' +
+                  '<div style="display:flex;gap:6px;align-items:center;">' +
+                    '<select id="existLaborSyncStatus" style="flex:1;min-width:0;font-size:11.5px;padding:5px 7px;border-radius:6px;border:1px solid #CBD5E1;">' +
+                      '<option value="未連携">未連携</option>' +
+                      '<option value="労務連携待ち">労務連携待ち（要確認）</option>' +
+                      '<option value="連携済（手動）">連携済（手動連絡済）</option>' +
+                    '</select>' +
+                    '<button type="button" class="btn-secondary" id="btnLaborNotifyFuture" style="font-size:11.5px;padding:5px 10px;white-space:nowrap;">📤 労務に連携</button>' +
+                  '</div>' +
+                '</div>' +
               '</div>' +
-              '<button type="button" class="btn-ghost" id="btnSaveAndNextExist" style="width:100%;">保存して次の医師へ →</button>' +
-              '<div id="existPdfResultSlot" style="display:none;"></div>' +
             '</div>' +
           '</div>' +
         '</div>' +
       '</div>';
   }
 
-  function renderAreaAndGroups(activeArea, selectedGroups, onAreaChange, onGroupsChange) {
-    var seg = document.getElementById('existAreaSeg');
+  function renderAreaAndGroups(lockedArea, selectedGroups, showGroupPills, onGroupsChange) {
     var bar = document.getElementById('existGroupBar');
-    if (!seg || !bar) return;
-    var refD = getExistRefDate_();
+    var tag1 = document.getElementById('existMidAreaTag');
+    var tag2 = document.getElementById('existCenterAreaBadge');
+    if (tag1) tag1.textContent = (lockedArea || '関東') + '固定';
+    if (tag2) tag2.textContent = (lockedArea || '関東') + 'エリア限定';
+    if (!bar) return;
 
-    var info = AppStore.getAreasWithCount(refD);
-    seg.innerHTML = info.areas.map(function(a) {
-      var cnt = info.counts[a] || 0;
-      return '<button type="button" class="area-pill-btn ' + (a === activeArea ? 'is-active' : '') + '" data-area="' + AppStore.escHtml(a) + '">' +
-        AppStore.escHtml(a) + '<span class="area-cnt num">' + cnt + '</span></button>';
-    }).join('');
-    seg.querySelectorAll('[data-area]').forEach(function(btn) {
-      btn.addEventListener('click', function() { if (onAreaChange) onAreaChange(btn.dataset.area); });
-    });
+    if (!showGroupPills) { bar.innerHTML = ''; bar.style.display = 'none'; return; }
+    var areaGroups = AppStore.getGroupsByArea(lockedArea, getExistRefDate_());
+    if (areaGroups.length <= 1) { bar.innerHTML = ''; bar.style.display = 'none'; return; }
 
-    var areaGroups = AppStore.getGroupsByArea(activeArea, refD);
-    if (!areaGroups.length) { bar.innerHTML = ''; bar.style.display = 'none'; return; }
     bar.style.display = 'flex';
     bar.innerHTML = areaGroups.map(function(g) {
-      var isOn = selectedGroups.indexOf(g) !== -1;
-      var gStyle = AppStore.getGroupStyleVars(g);
+      var isOn = selectedGroups.indexOf(g) !== -1, gStyle = AppStore.getGroupStyleVars(g);
       return '<label class="f-pill ' + (isOn ? 'is-on' : '') + '" style="' + gStyle + '">' +
-        '<input type="checkbox" name="existAreaGrp" value="' + AppStore.escHtml(g) + '" ' + (isOn ? 'checked' : '') + '>' +
-        AppStore.escHtml(g) + '</label>';
+        '<input type="checkbox" name="existAreaGrp" value="' + AppStore.escHtml(g) + '" ' + (isOn ? 'checked' : '') + '>' + AppStore.escHtml(g) + '</label>';
     }).join('');
     bar.querySelectorAll('input[name="existAreaGrp"]').forEach(function(cb) {
       cb.addEventListener('change', function() {
@@ -202,10 +274,9 @@ var ModeExistView = (function () {
     });
   }
 
-  function refreshClinicDropdown(area, selectedVal) {
+  function refreshClinicDropdown(lockedArea, selectedVal) {
     var sel = document.getElementById('existMainClinic');
-    if (!sel) return;
-    sel.innerHTML = AppStore.buildGroupedClinicOptionsHtml(area || '', [], selectedVal, '未設定', getExistRefDate_());
+    if (sel) sel.innerHTML = AppStore.buildGroupedClinicOptionsHtml(lockedArea || '関東', [], selectedVal, '未設定', getExistRefDate_());
   }
 
   function syncPills(holBool, nenBool) {
@@ -222,45 +293,6 @@ var ModeExistView = (function () {
     }
   }
 
-  function writeDoctorForm(d, prevInfo, isFromPrev, currentArea) {
-    var dt = AppStore.getDefaultDates();
-    document.getElementById('existName').value = d['医師名'] || '';
-    document.getElementById('existMedNo').value = d['医籍番号'] || '';
-    var prevWage = isFromPrev
-      ? (Number(d['基本時給']) || (prevInfo ? Number(prevInfo.prevBaseWage) : 0) || '')
-      : (Number(d['前年度基本時給']) || (prevInfo ? Number(prevInfo.prevBaseWage) : 0) || '');
-    document.getElementById('existPrevWage').value = prevWage;
-    document.getElementById('existEvalRank').value = isFromPrev ? 'C' : String(d['人事評価'] || 'C').toUpperCase();
-    document.getElementById('existGradYear').value = d['医師免許取得年'] || '';
-    document.getElementById('existHireDate').value = d['入職日'] || '';
-    document.getElementById('existBirthDate').value = String(d['生年月日'] || '').replace(/\//g, '-').slice(0, 10);
-    document.getElementById('existStartDate').value = dt.startDate;
-    document.getElementById('existKanriDate').value = '';
-    document.getElementById('existWageOverride').value = '';
-    document.getElementById('existReason').value = dt.fiscalYear + '年度改定';
-    document.getElementById('existIsMgr').checked = String(d['管理医師'] || '').indexOf('管理') !== -1;
-    var shinTxt = String(d['診療報酬改定加算対象'] || '');
-    document.getElementById('existShinryo').checked = shinTxt.indexOf('対象') !== -1 && shinTxt.indexOf('対象外') === -1;
-    document.getElementById('existRawShiftText').value = d['勤務備考（休憩あり）'] || d['勤務備考'] || '';
-
-    var clinic = d['主務拠点'] || (prevInfo && prevInfo.prevMainClinic) || '';
-    refreshClinicDropdown(currentArea, clinic);
-    var holBool = String(d['祝日勤務'] || '').indexOf('あり') !== -1;
-    var nenBool = String(d['年末年始勤務'] || '').indexOf('あり') !== -1;
-    syncPills(holBool, nenBool);
-
-    document.getElementById('existPrevRefBadge').textContent = (prevInfo && (prevInfo.prevBaseWage || prevInfo.prevAnnualTeiji))
-      ? ('前年実績：時給 ' + AppStore.fmtYen(prevInfo.prevBaseWage) + ' ／ 年収 ' + AppStore.fmtYen(prevInfo.prevAnnualTeiji))
-      : '前年度データなし';
-    return { workHol: holBool, workNen: nenBool };
-  }
-
-  return {
-    renderLayout: renderLayout,
-    renderAreaAndGroups: renderAreaAndGroups,
-    refreshClinicDropdown: refreshClinicDropdown,
-    syncPills: syncPills,
-    writeDoctorForm: writeDoctorForm
-  };
+  return { renderLayout: renderLayout, renderAreaAndGroups: renderAreaAndGroups, refreshClinicDropdown: refreshClinicDropdown, syncPills: syncPills };
 })();
 </script>

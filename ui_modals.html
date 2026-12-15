@@ -1,0 +1,106 @@
+<!-- ============================================================================
+     ui_modals.html : 全モード共通モーダル群（PINロック・シフト設定・PDFプレビュー）
+     ============================================================================ -->
+
+<!-- 1. 保護タブ暗証番号モーダル -->
+<div class="modal-backdrop" id="pinLockModal" style="display:none;z-index:1100;">
+  <div class="pin-modal-panel">
+    <div class="modal-head">
+      <h3 class="modal-title">🔒 保護タブのロック解除</h3>
+      <button type="button" class="icon-close" id="pinCloseBtn">✕</button>
+    </div>
+    <div class="modal-body" style="padding:18px 20px;">
+      <p style="font-size:12px;color:#475569;margin:0 0 12px;line-height:1.5;">
+        「既存常勤」「一括計算」には人事評価・契約情報が含まれるためアクセス制限されています。暗証番号を入力してください。
+      </p>
+      <input type="password" id="pinLockInput" class="pin-input-box" inputmode="numeric" maxlength="12" placeholder="••••" autocomplete="off">
+      <div id="pinLockErr" style="color:#DC2626;font-size:11.5px;font-weight:700;min-height:18px;margin-top:8px;text-align:center;"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-ghost" id="pinCancelBtn">キャンセル</button>
+      <button type="button" class="btn-primary" id="pinCommitBtn">解除して開く</button>
+    </div>
+  </div>
+</div>
+
+<!-- 2. クイックシフト設定モーダル -->
+<div class="modal-backdrop" id="shiftModal" style="display:none;">
+  <div class="modal-panel">
+    <div class="modal-head">
+      <h3 class="modal-title" id="smTitle">シフト設定</h3>
+      <button type="button" class="icon-close" id="smCloseBtn">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label>曜日</label>
+        <div class="dow-seg" id="smDowSeg"></div>
+      </div>
+
+      <div class="field" id="smClinicFieldWrap" style="margin-top:12px;">
+        <label>
+          <span>エリア・拠点選択</span>
+          <span id="smClinicHitCount" style="font-size:10.5px;color:var(--ink-400);font-weight:500;"></span>
+        </label>
+        <div id="smAreaSeg" class="area-switch-row" style="margin-bottom:4px;"></div>
+        <div class="sm-clinic-picker">
+          <input type="text" id="smClinicSearch" placeholder="🔍 拠点名・都道府県で絞り込み..." autocomplete="off">
+          <select id="smClinicSelect"></select>
+        </div>
+      </div>
+
+      <div id="smBusyInfo" class="sm-busy-box" style="display:none;"></div>
+
+      <div class="field" style="margin-top:12px;">
+        <label>
+          <span>クイック時間選択</span>
+          <span style="font-size:10.5px;font-weight:600;color:var(--ink-400);">白＝1診空き ／ 橙＝既存医師あり(2診)</span>
+        </label>
+        <div class="pkg-grid" id="smPkgGrid">
+          <button type="button" class="pkg-btn" data-pkg="am">午前<span>09:00–13:00 (4h)</span></button>
+          <button type="button" class="pkg-btn" data-pkg="pm">午後<span>15:00–18:00 (3h)</span></button>
+          <button type="button" class="pkg-btn" data-pkg="nt" id="smPkgNt">夜間<span>18:00–21:00 (3h)</span></button>
+          <button type="button" class="pkg-btn" data-pkg="ampm">午前＋午後<span>09:00–18:00 (7h)</span></button>
+          <button type="button" class="pkg-btn" data-pkg="pmnt" id="smPkgPmNt">午後＋夜間<span>15:00–21:00 (6h)</span></button>
+          <button type="button" class="pkg-btn" data-pkg="full" id="smPkgFull">終日<span>09:00–21:00 (10h)</span></button>
+        </div>
+      </div>
+
+      <div class="sm-custom-bar">
+        <span style="font-size:11.5px;font-weight:700;color:var(--ink-500);">時間調整</span>
+        <select id="smStartSel"></select>
+        <span>〜</span>
+        <select id="smEndSel"></select>
+        <span class="sm-hours-badge num" id="smHoursBadge">0h</span>
+      </div>
+      <div class="sm-warn" id="smWarnMsg" style="display:none;"></div>
+      <div class="sm-err" id="smErrorMsg"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-ghost" id="smCancelBtn">キャンセル</button>
+      <button type="button" class="btn-primary" id="smCommitBtn">反映する</button>
+    </div>
+  </div>
+</div>
+
+<!-- 3. PDFアプリ内プレビューモーダル -->
+<div class="modal-backdrop" id="pdfPreviewModal" style="display:none;">
+  <div class="pdf-modal-panel">
+    <div class="modal-head">
+      <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+        <span id="pdfModalStatusBadge" style="background:#10B981;color:#FFF;font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:4px;white-space:nowrap;">PDF出力完了（ドライブ保存済）</span>
+        <h3 class="modal-title" id="pdfModalTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">年収計算書.pdf</h3>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+        <a id="pdfModalFolderLink" href="#" target="_blank" rel="noopener" class="topbar-btn" style="text-decoration:none;display:none;">📁 保存先フォルダ</a>
+        <a id="pdfModalExternalLink" href="#" target="_blank" rel="noopener" class="topbar-btn" style="text-decoration:none;background:#2563EB;border-color:#2563EB;">↗ 別タブでPDFを開く</a>
+        <button type="button" class="icon-close" id="pdfModalCloseBtn" title="閉じる">✕</button>
+      </div>
+    </div>
+    <div class="pdf-frame-wrap">
+      <iframe id="pdfPreviewFrame" class="pdf-preview-iframe" src="about:blank" allow="autoplay"></iframe>
+    </div>
+  </div>
+</div>
+
+<!-- 4. トースト通知領域 -->
+<div id="toastArea" class="toast-area" aria-live="polite"></div>

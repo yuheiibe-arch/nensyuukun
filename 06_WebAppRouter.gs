@@ -1,10 +1,34 @@
 /**
  * ============================================================================
- * 06_WebAppRouter.gs : Webアプリ配信（ファビコン対応）・権限連動データ配信
+ * 06_WebAppRouter.gs : Webアプリ配信（一括JS結合・ファビコン・権限連動配信）
  * 対象システム       : 年収くん（常勤医師 年収計算・契約管理システム）
- * 設計鉄則           : 1ファイル160行以内 / 未解除時は既存常勤・評価データを一切返さない
+ * 設計鉄則           : 1ファイル175行以内 / ネストinclude廃止による確実なJS展開
  * ============================================================================
  */
+
+const FRONTEND_JS_MODULES_ = [
+  'js_calc_calendar',
+  'js_calc_client',
+  'js_clinic_helper',
+  'js_shift_parser',
+  'js_api_store',
+  'js_auth_guard',
+  'js_loading_ui',
+  'js_mode_new_view',
+  'js_mode_new_modal',
+  'js_mode_new_shift',
+  'js_mode_new_calc',
+  'js_mode_new_events',
+  'js_mode_new_main',
+  'js_exist_midchange',
+  'js_mode_exist_view',
+  'js_mode_exist_calc',
+  'js_mode_exist_events',
+  'js_mode_exist_main',
+  'js_mode_bulk_view',
+  'js_mode_bulk_main',
+  'js_bulk_sorter'
+];
 
 function doGet(e) {
   const out = HtmlService.createTemplateFromFile('index')
@@ -20,17 +44,32 @@ function doGet(e) {
   return out;
 }
 
+/** 単一HTML/CSS/JSパーツの読み込み */
 function include(filename) {
-  let content = HtmlService.createHtmlOutputFromFile(filename).getContent().trim();
+  let raw = HtmlService.createHtmlOutputFromFile(filename).getContent().trim();
   if (filename.indexOf('js_') === 0) {
-    content = content.replace(/^\s*(<script[^>]*>\s*)+/i, '').replace(/(\s*<\/script>)+\s*$/i, '');
-    return '<script>\n' + content + '\n</script>';
+    raw = raw.replace(/^\s*(<script[^>]*>\s*)+/i, '').replace(/(\s*<\/script>)+\s*$/i, '');
+    return '<script>\n' + raw + '\n</script>';
   }
   if (filename.indexOf('css_') === 0) {
-    content = content.replace(/^\s*(<style[^>]*>\s*)+/i, '').replace(/(\s*<\/style>)+\s*$/i, '');
-    return '<style>\n' + content + '\n</style>';
+    raw = raw.replace(/^\s*(<style[^>]*>\s*)+/i, '').replace(/(\s*<\/style>)+\s*$/i, '');
+    return '<style>\n' + raw + '\n</style>';
   }
-  return content;
+  return raw;
+}
+
+/** 全フロントエンドJSモジュールを依存順にサーバー側で直接結合して出力（ネスト評価漏れ防止） */
+function includeAllScripts() {
+  const chunks = [];
+  FRONTEND_JS_MODULES_.forEach(function(name) {
+    try {
+      chunks.push(include(name));
+    } catch (err) {
+      const msg = String(err && err.message ? err.message : err).replace(/["'<>]/g, '');
+      chunks.push('<script>console.error("Missing module: ' + name + ' / ' + msg + '");</script>');
+    }
+  });
+  return chunks.join('\n');
 }
 
 function detectActiveFiscalYears_() {
@@ -60,10 +99,6 @@ function detectActiveFiscalYears_() {
   };
 }
 
-/**
- * フロントエンド起動用の一括データ取得
- * ※ 除外アカウント または 暗証番号解除済(optPinToken一致) の場合のみ既存常勤・評価台帳を配信する
- */
 function getAppBootstrapData(optTargetYear, optPinToken) {
   const errors = [];
   const fyInfo = detectActiveFiscalYears_();
