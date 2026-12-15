@@ -1,0 +1,204 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_mail_actions.html : ④ 契約メール通信・確認フォーム診断・送信実行
+ * 設計鉄則                  : 1ファイル200行以内（300行上限厳守）
+ * ============================================================================
+ */
+var ModeMailActions = (function () {
+  function getPin() {
+    try { return sessionStorage.getItem('nenshu_pin_token_v1') || ''; } catch (e) { return ''; }
+  }
+
+  function loadPackages(st) {
+    var fy = Number(document.getElementById('mailFySelect').value) || AppStore.getActiveFiscalYear();
+    var cat = document.getElementById('mailCategorySelect').value;
+    var senderInp = document.getElementById('mailSenderNameInput');
+    var reqSender = st.senderInitialized ? (senderInp.value.trim() || '') : '';
+
+    return AppStore.runGas('getContractMailBootstrap', fy, cat, reqSender, getPin()).then(function (res) {
+      if (!res || !res.ok) return;
+      if (!st.senderInitialized && res.appliedSenderName) {
+        senderInp.value = res.appliedSenderName;
+        st.senderInitialized = true;
+      }
+      st.confirmForm = res.confirmForm || { formReady: false, externalAccessible: true };
+      document.getElementById('mailTplSubjInput').value = (res.template && res.template.subjectTpl) || '';
+      document.getElementById('mailTplBodyInput').value = (res.template && res.template.bodyTpl) || '';
+
+      var notes = [];
+      if (cat === 'jokin') {
+        if (res.skippedUncalculated) notes.push('未計算 ' + res.skippedUncalculated + '名除外');
+        if (res.skippedUnconfirmed) notes.push('未確定 ' + res.skippedUnconfirmed + '名除外');
+        if (res.skippedNewHire) notes.push('新入職 ' + res.skippedNewHire + '名除外');
+      } else if (res.rateSheetName) {
+        notes.push(res.rateSheetName);
+      }
+      if (res.appliedCapsEmail) notes.push('署名: ' + res.appliedCapsEmail);
+      document.getElementById('mailSourceBadge').textContent =
+        '参照: ' + (res.sourceSheetName || '—') + (notes.length ? '（' + notes.join(' / ') + '）' : '');
+
+      st.packages = (res.packages || []).map(function (p) {
+        p.audit = MailFactChecker.evaluatePackage(p);
+        p.humanReviewed = false;
+        p.selectedForSend = false;
+        p.sentLockEnabled = !!(p.sentInfo && p.sentInfo.mode === '本番送信');
+        return p;
+      });
+      st.activeIdx = 0;
+      ModeMailRender.paintAll(st);
+    }).catch(function (e) {
+      AppStore.showToast('読込エラー: ' + (e.message || e));
+    });
+  }
+
+  function setupAndDiagnoseForm(st) {
+    AppStore.showToast('確認用Googleフォームを準備・公開診断しています...');
+    AppStore.runGas('setupContractConfirmForm', getPin()).then(function (meta) {
+      if (!meta || !meta.formReady) {
+        AppStore.showToast('フォームの準備に失敗しました。GASエディタで setupContractConfirmForm を1回実行してください');
+        return;
+      }
+      var msg = meta.externalAccessible
+        ? '✅ 公式確認フォーム準備OK（Googleログイン不要・Yahoo!メール等の非常勤医師も閲覧可）'
+        : '⚠️ フォーム作成済ですがWorkspace組織制限により外部ログインが求められています（フォーム設定をご確認ください）';
+      AppStore.showToast(msg);
+      loadPackages(st);
+    }).catch(function (e) {
+      AppStore.showToast('初回権限が必要です: GASエディタで setupContractConfirmForm を1回実行してください（' + (e.message || e) + '）');
+    });
+  }
+
+  function previewDoctorConfirmPage(st) {
+    var p = st.packages[st.activeIdx];
+    if (!p) return;
+    if (!p.confirmUrl) {
+      setupAndDiagnoseForm(st);
+      return;
+    }
+    window.open(p.confirmUrl, '_blank', 'noopener');
+  }
+
+  function saveTemplateAndReload(st) {
+    var cat = document.getElementById('mailCategorySelect').value;
+    var subj = document.getElementById('mailTplSubjInput').value;
+    var body = document.getElementById('mailTplBodyInput').value;
+    AppStore.runGas('saveContractMailTemplate', cat, subj, body, getPin()).then(function () {
+      document.getElementById('mailTplModal').style.display = 'none';
+      AppStore.showToast('テンプレートを保存し、文面を再生成しました');
+      loadPackages(st);
+    }).catch(function (e) {
+      AppStore.showToast('テンプレ保存エラー: ' + (e.message || e));
+    });
+  }
+
+  function syncConfirmExecBtn(st) {
+    var consent = document.getElementById('chkFinalSendConsent').checked;
+    var wordOk = st.isTestMode || document.getElementById('inpProdConfirmWord').value.trim() === '送信';
+    var btn = document.getElementById('btnExecuteMailSend');
+    var cnt = (st.pendingTargets || []).length;
+    var canGo = consent && wordOk && cnt > 0;
+    btn.disabled = !canGo;
+    btn.className = 'sf-send-cta ' + (canGo ? 'is-ready-green' : 'is-blocked-red');
+    btn.textContent = st.isTestMode
+      ? ('🟢 doctor-support へダミー送信 (' + cnt + '件)')
+      : ('🚨 医師ご本人へ本番送信 (' + cnt + '名)');
+  }
+
+  function openConfirmWithTargets(st, targets) {
+    if (!targets || !targets.length) {
+      AppStore.showToast('先に「STEP 1：目視確認完了チェック」を入れて緑ボタンにしてください');
+      return;
+    }
+    st.pendingTargets = targets;
+    var modal = document.getElementById('mailSendConfirmModal');
+    var panel = document.getElementById('mailConfirmPanelBox');
+    var sumEl = document.getElementById('mailConfirmModeSummary');
+    var wordGate = document.getElementById('mailProdWordGate');
+
+    panel.classList.toggle('is-prod', !st.isTestMode);
+    document.getElementById('mailConfirmTitle').textContent = st.isTestMode
+      ? ('🛡️ フェーズ0 ダミー送信の確認（' + targets.length + '名分）')
+      : ('🚨 本番メール送信の最終確認（' + targets.length + '名）');
+
+    sumEl.style.cssText = st.isTestMode
+      ? 'background:#ECFDF5;border:1.5px solid #10B981;color:#065F46;padding:10px 12px;border-radius:8px;'
+      : 'background:#FFF1F2;border:1.5px solid #EF4444;color:#9F1239;padding:10px 12px;border-radius:8px;';
+    sumEl.innerHTML = st.isTestMode
+      ? '🛡️ <b>医師ご本人には送信されません。</b>すべて <b>doctor-support@caps365.jp</b> 宛てに緑の確認ボタン付きHTMLメールがダミー送信されます。'
+      : '🚨 <b>本番送信：</b>送信元 <b>doctor-support@caps365.jp</b> から以下の医師ご本人宛てに送信します。';
+
+    document.getElementById('mailConfirmRecipList').innerHTML = targets.map(function (t) {
+      var dest = st.isTestMode ? '送信先: doctor-support@caps365.jp（ダミー安全保護）' : ('本番宛先: ' + t.to);
+      return '<div class="mail-confirm-recip-row"><b>' + AppStore.escHtml(t.name) + ' 先生（' + AppStore.escHtml(t.confirmCode || '') + '）</b><span>' + AppStore.escHtml(dest) + '</span></div>';
+    }).join('');
+
+    document.getElementById('chkFinalSendConsent').checked = false;
+    document.getElementById('inpProdConfirmWord').value = '';
+    wordGate.style.display = st.isTestMode ? 'none' : 'block';
+    syncConfirmExecBtn(st);
+    modal.style.display = 'flex';
+  }
+
+  function executeSendBatch(st) {
+    var targets = st.pendingTargets || [];
+    if (!targets.length) return;
+    var fy = Number(document.getElementById('mailFySelect').value) || AppStore.getActiveFiscalYear();
+    var cat = document.getElementById('mailCategorySelect').value;
+    var sender = document.getElementById('mailSenderNameInput').value.trim() || '担当者';
+    var btn = document.getElementById('btnExecuteMailSend');
+    btn.disabled = true; btn.textContent = '⏳ Gmail送信中...';
+
+    AppStore.runGas('sendContractEmailsBatch', {
+      fiscalYear: fy, categoryKey: cat, isTestMode: st.isTestMode, senderName: sender,
+      items: targets.map(function (t) {
+        return {
+          medNo: t.medNo, name: t.name, to: t.to, subject: t.subject, body: t.body,
+          confirmCode: t.confirmCode || '', confirmUrl: t.confirmUrl || '',
+          factPassed: true, humanReviewed: true
+        };
+      })
+    }, getPin()).then(function (res) {
+      document.getElementById('mailSendConfirmModal').style.display = 'none';
+      AppStore.showToast((res.isTestMode ? '🟢 ダミー送信完了: ' : '🟢 本番送信完了: ') + res.sentCount + '件');
+      loadPackages(st);
+    }).catch(function (e) {
+      AppStore.showToast('送信エラー: ' + (e.message || e));
+      syncConfirmExecBtn(st);
+    });
+  }
+
+  function loadAndSyncTracker(st) {
+    var fy = Number(document.getElementById('mailFySelect').value) || AppStore.getActiveFiscalYear();
+    AppStore.runGas('syncContractMailReplies', fy, true, getPin()).then(function (res) {
+      st.trackerRecords = (res && res.records) || [];
+      var tbody = document.getElementById('mailTrackerTbody');
+      tbody.innerHTML = st.trackerRecords.length ? st.trackerRecords.map(function (r) {
+        var stColor = String(r.confirmStatus || '').indexOf('承諾') !== -1 ? '#166534' : (String(r.confirmStatus || '').indexOf('相談') !== -1 ? '#B91C1C' : '#64748B');
+        return '<tr>' +
+          '<td style="font-weight:800;color:' + stColor + ';">' + AppStore.escHtml(r.confirmStatus || '⏳ 未確認') + '</td>' +
+          '<td class="num">' + AppStore.escHtml(r.confirmedAt || '—') + '</td>' +
+          '<td><b>' + AppStore.escHtml(r.name) + '</b>（' + AppStore.escHtml(r.medNo || '—') + '）</td>' +
+          '<td style="max-width:260px;white-space:pre-line;color:#991B1B;font-weight:600;">' + AppStore.escHtml(r.comment || '—') + '</td>' +
+          '<td style="font-size:11px;font-family:monospace;">' + AppStore.escHtml(r.confirmCode || '—') + '</td>' +
+          '<td class="num" style="font-size:11.5px;">' + AppStore.escHtml(r.sentAt) + '（' + AppStore.escHtml(r.mode) + '）</td>' +
+          '<td style="font-size:11.5px;">' + AppStore.escHtml(r.actualTo) + '</td>' +
+        '</tr>';
+      }).join('') : '<tr><td colspan="7" style="padding:20px;text-align:center;color:#94A3B8;">送信履歴はまだありません</td></tr>';
+    }).catch(function (e) {
+      AppStore.showToast('履歴同期エラー: ' + (e.message || e));
+    });
+  }
+
+  return {
+    loadPackages: loadPackages,
+    setupAndDiagnoseForm: setupAndDiagnoseForm,
+    previewDoctorConfirmPage: previewDoctorConfirmPage,
+    saveTemplateAndReload: saveTemplateAndReload,
+    syncConfirmExecBtn: syncConfirmExecBtn,
+    openConfirmWithTargets: openConfirmWithTargets,
+    executeSendBatch: executeSendBatch,
+    loadAndSyncTracker: loadAndSyncTracker
+  };
+})();
+</script>

@@ -1,8 +1,8 @@
 /**
  * ============================================================================
- * 03D_ExternalSourceLoader.gs : 『医師情報』（優先）＆『移行シート』（次年度更新用）読込
+ * 03D_ExternalSourceLoader.gs : 『医師情報』（優先）＆『移行シート』（ステータス＝確定のみ）
  * 対象システム                : 年収くん（常勤医師 年収計算・契約管理システム）
- * 設計鉄則                    : 1ファイル150行以内 / 退職者除外・医師マスタ自動補完
+ * 設計鉄則                    : 1ファイル165行以内 / 移行シート未確定者の計算除外ゲート付
  * ============================================================================
  */
 
@@ -13,8 +13,7 @@ var DEFAULT_SOURCE_IDS_ = {
 
 /**
  * 一括計算用の外部ソース（'ishi_joho' | 'migration'）を読み込む
- * @param {string} sourceType - 'ishi_joho'（医師情報・優先）または 'migration'（移行シート）
- * @param {number} targetFiscalYear - 計算対象年度（例: 2027）
+ * ※ sourceType === 'migration' の場合、「ステータス」列が「確定」の医師のみを返す
  */
 function loadExternalBulkSource(sourceType, targetFiscalYear) {
   const fy = Number(targetFiscalYear) || 2027;
@@ -35,36 +34,52 @@ function loadExternalBulkSource(sourceType, targetFiscalYear) {
     return { ok: false, sourceType: sourceType, sheetName: '', records: [], message: '対象の常勤シートが見つかりません' };
   }
 
-  const records = parseExternalJokinSheet_(picked, fy);
+  const parsed = parseExternalJokinSheet_(picked, isMig);
+  if (isMig && !parsed.hasStatusCol) {
+    return {
+      ok: false,
+      sourceType: sourceType,
+      sheetName: picked.getName(),
+      records: [],
+      message: `移行シート「${picked.getName()}」に「ステータス」列が見つかりません（「確定」の医師のみ計算対象となります）`
+    };
+  }
+
+  const label = isMig
+    ? `${picked.getName()}［確定のみ｜未確定 ${parsed.skippedUnconfirmed}名除外］`
+    : picked.getName();
+
   return JSON.parse(JSON.stringify({
     ok: true,
     sourceType: sourceType,
-    sheetName: picked.getName(),
+    sheetName: label,
+    rawSheetName: picked.getName(),
     sheetYear: extractYearFromTabName_(picked.getName()) || fy,
-    records: records
+    skippedUnconfirmed: parsed.skippedUnconfirmed,
+    records: parsed.records
   }));
 }
 
-/** ブック内から対象年度（なければ最新年度）の「常勤」タブを自動選択（非常勤・新規専用タブは除外） */
+/** ブック内から対象年度（なければ最新年度）の「常勤」タブを自動選択 */
 function pickBestJokinSheet_(ss, targetFy, hintName, isMig) {
-  const sheets = ss.getSheets();
-  // 1. 対象年度（例: 2027）を含む常勤タブがあれば最優先（例: 常勤2027年度）
+  const sheets = ss.getSheets().filter(function(s) {
+    if (isMig && (s.isSheetHidden() || /^[(\（]完了[)\）]/.test(s.getName()))) return false;
+    return true;
+  });
   const exactFy = sheets.find(function(s) {
     const nm = s.getName().normalize('NFKC');
-    return nm.indexOf('常勤') !== -1 && nm.indexOf('非常勤') === -1 && nm.indexOf('新規') === -1 && nm.indexOf(String(targetFy)) !== -1;
+    return nm.indexOf('常勤') !== -1 && nm.indexOf('非常勤') === -1 && nm.indexOf('新規') === -1 && nm.indexOf('文案') === -1 && nm.indexOf(String(targetFy)) !== -1;
   });
   if (exactFy) return exactFy;
 
-  // 2. 設定シートで明示指定されたシート名（医師情報の現行常勤タブなど）
   if (!isMig && hintName && hintName !== '-') {
     const byHint = ss.getSheetByName(hintName);
     if (byHint) return byHint;
   }
 
-  // 3. 年度番号が最も新しい常勤タブにフォールバック
   const cands = sheets.filter(function(s) {
     const nm = s.getName().normalize('NFKC');
-    return nm.indexOf('常勤') !== -1 && nm.indexOf('非常勤') === -1 && nm.indexOf('新規') === -1;
+    return nm.indexOf('常勤') !== -1 && nm.indexOf('非常勤') === -1 && nm.indexOf('新規') === -1 && nm.indexOf('文案') === -1;
   });
   if (!cands.length) return null;
   cands.sort(function(a, b) {
@@ -78,10 +93,10 @@ function extractYearFromTabName_(name) {
   return m ? Number(m[1]) : 0;
 }
 
-/** 医師情報／移行シートの共通列（先頭15列相当）を解析し、医師マスタで生年月日・卒年を補完 */
-function parseExternalJokinSheet_(sh) {
+/** 医師情報／移行シートを解析（移行シート時はステータス＝「確定」のみ通過） */
+function parseExternalJokinSheet_(sh, requireConfirmedStatus) {
   const disp = sh.getDataRange().getDisplayValues();
-  if (disp.length < 2) return [];
+  if (disp.length < 2) return { hasStatusCol: false, skippedUnconfirmed: 0, records: [] };
 
   let hr = 0;
   for (let r = 0; r < Math.min(5, disp.length); r++) {
@@ -97,37 +112,50 @@ function parseExternalJokinSheet_(sh) {
   const iRetire = findIdx(/^退職日/), iMain = findIdx(/^主務/), iHol = findIdx(/^祝日/), iNen = findIdx(/^年末年始/);
   const iWeek = findIdx(/^週労働/), iMgr = findIdx(/^管理医師/), iNextChg = findIdx(/前年度からの変更/);
   const iWage = findIdx(/^(基本時給|時給)$/), iBirth = findIdx(/^生年月日/), iGrad = findIdx(/(免許取得|卒年|卒業年)/);
-  const iBikoBreak = findIdx(/勤務備考.*休憩/), iBiko = findIdx(/^勤務備考$/);
+  const iBikoBreak = findIdx(/勤務備考.*休憩/), iBiko = findIdx(/^(勤務備考|.*提案シフト)$/, /休憩/);
+  const iStatus = findIdx(/^ステータス$/) !== -1 ? findIdx(/^ステータス$/) : findIdx(/ステータス/);
+
+  if (requireConfirmedStatus && iStatus === -1) {
+    return { hasStatusCol: false, skippedUnconfirmed: 0, records: [] };
+  }
 
   const masterDocs = (typeof loadDoctorMasterList_ === 'function') ? loadDoctorMasterList_() : [];
   const masterByMed = {}, masterByName = {};
   const normN = function(s) { return String(s || '').normalize('NFKC').replace(/^[●★◎▼\s]+/, '').replace(/\s+/g, ''); };
   masterDocs.forEach(function(m) {
-    if (m.medNo) masterByMed[m.medNo] = m;
+    if (m.medNo) masterByMed[String(m.medNo).replace(/^0+/, '')] = m;
     if (m.name) masterByName[normN(m.name)] = m;
   });
 
   const out = [];
+  let skippedUnconfirmed = 0;
+
   for (let r = hr + 1; r < disp.length; r++) {
     const row = disp[r];
     const name = iName >= 0 ? String(row[iName] || '').trim() : '';
-    if (!name || /^(医師名|氏名|合計|平均)$/.test(name)) continue;
+    if (!name || /^(医師名|氏名|合計|平均|★雛形)$/.test(name)) continue;
 
     const retireStr = iRetire >= 0 ? String(row[iRetire] || '').trim() : '';
     const nextChgStr = iNextChg >= 0 ? String(row[iNextChg] || '').trim() : '';
     if (retireStr || nextChgStr.indexOf('退職') !== -1) continue;
 
-    const medNo = iMed >= 0 ? String(row[iMed] || '').replace(/\.0$/, '').trim() : '';
-    const mHit = (medNo && masterByMed[medNo]) || masterByName[normN(name)] || null;
-    const bikoMain = (iBikoBreak >= 0 && row[iBikoBreak]) ? row[iBikoBreak].trim() : (iBiko >= 0 ? String(row[iBiko] || '').trim() : '');
+    const stVal = iStatus >= 0 ? String(row[iStatus] || '').normalize('NFKC').trim() : '';
+    if (requireConfirmedStatus && stVal !== '確定') {
+      skippedUnconfirmed++;
+      continue;
+    }
+
+    const medNoRaw = iMed >= 0 ? String(row[iMed] || '').replace(/\.0+$/, '').replace(/\s+/g, '').trim() : '';
+    const medKey = medNoRaw.replace(/^0+/, '');
+    const mHit = (medKey && masterByMed[medKey]) || masterByName[normN(name)] || null;
+    const bikoPlain = iBiko >= 0 ? String(row[iBiko] || '').trim() : '';
+    const bikoMain = (iBikoBreak >= 0 && row[iBikoBreak]) ? row[iBikoBreak].trim() : bikoPlain;
     const holRaw = iHol >= 0 ? String(row[iHol] || '').trim() : '';
     const nenRaw = iNen >= 0 ? String(row[iNen] || '').trim() : '';
-    const holFromBiko = /祝日[：:\s]*勤務あり/.test(bikoMain);
-    const nenFromBiko = /年末年始[：:\s]*勤務あり/.test(bikoMain);
 
     out.push({
-      '医籍番号': medNo || (mHit ? mHit.medNo : ''),
-      'jinjer番号': iJin >= 0 ? String(row[iJin] || '').replace(/\.0$/, '').trim() : '',
+      '医籍番号': medNoRaw || (mHit ? mHit.medNo : ''),
+      'jinjer番号': iJin >= 0 ? String(row[iJin] || '').replace(/\.0+$/, '').trim() : '',
       '医師名': name,
       'フリガナ': (iKana >= 0 && row[iKana]) ? row[iKana].trim() : (mHit ? mHit.kana : ''),
       '専門': (iSpec >= 0 && row[iSpec]) ? row[iSpec].trim() : '小児科',
@@ -136,14 +164,15 @@ function parseExternalJokinSheet_(sh) {
       '入職日': iHire >= 0 ? String(row[iHire] || '').trim() : '',
       '主務拠点': iMain >= 0 ? String(row[iMain] || '').trim() : '',
       '管理医師': (iMgr >= 0 && /管理/.test(row[iMgr])) ? '管理' : '',
-      '祝日勤務': (/(有|あり|○|TRUE)/i.test(holRaw) || (!holRaw && holFromBiko)) ? 'あり' : 'なし',
-      '年末年始勤務': (/(有|あり|○|TRUE)/i.test(nenRaw) || (!nenRaw && nenFromBiko)) ? 'あり' : 'なし',
+      '祝日勤務': (/(有|あり|○|TRUE)/i.test(holRaw) || (!holRaw && /祝日[：:\s]*勤務あり/.test(bikoMain))) ? 'あり' : 'なし',
+      '年末年始勤務': (/(有|あり|○|TRUE)/i.test(nenRaw) || (!nenRaw && /年末年始[：:\s]*勤務あり/.test(bikoMain))) ? 'あり' : 'なし',
       '週労働時間': iWeek >= 0 ? (Number(String(row[iWeek]).replace(/[^\d.]/g, '')) || '') : '',
-      '勤務備考': iBiko >= 0 ? String(row[iBiko] || '').trim() : bikoMain,
+      '勤務備考': bikoPlain || bikoMain,
       '勤務備考（休憩あり）': bikoMain,
       '基本時給': iWage >= 0 ? (Number(String(row[iWage]).replace(/[^\d]/g, '')) || '') : '',
+      '移行ステータス': stVal,
       '_sourceSheet': sh.getName()
     });
   }
-  return out;
+  return { hasStatusCol: iStatus !== -1, skippedUnconfirmed: skippedUnconfirmed, records: out };
 }

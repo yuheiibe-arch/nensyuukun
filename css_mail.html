@@ -1,0 +1,183 @@
+<style>
+  /* ============================================================================
+   * css_mail.html : ④ 契約メール送信UI（一面フル表示・信号色送信ボタン・安心宛先）
+   * 設計鉄則      : 1ファイル185行以内（300行上限厳守）
+   * ============================================================================ */
+
+  .sf-mail-shell { display: flex; flex-direction: column; gap: 10px; }
+
+  .sf-highlight-panel {
+    background: #FFFFFF; border: 1px solid #CBD5E1; border-top: 3px solid #0176D3;
+    border-radius: 10px; padding: 10px 14px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    display: flex; flex-direction: column; gap: 9px;
+  }
+  .sf-hl-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+  .sf-hl-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .sf-select {
+    height: 34px; padding: 0 10px; border-radius: 6px; border: 1px solid #94A3B8;
+    background: #FFFFFF; font-size: 12.5px; font-weight: 700; color: #0F172A; cursor: pointer;
+  }
+  .sf-input-sm {
+    height: 34px; padding: 0 10px; border-radius: 6px; border: 1px solid #94A3B8;
+    font-size: 12.5px; font-weight: 700; color: #0F172A; width: 105px;
+  }
+
+  .sf-phase-switch {
+    display: inline-flex; align-items: center; background: #F1F5F9; padding: 3px;
+    border-radius: 8px; border: 1px solid #CBD5E1; gap: 3px;
+  }
+  .sf-phase-btn {
+    border: none; background: transparent; padding: 5px 11px; border-radius: 6px;
+    font-size: 11.5px; font-weight: 800; color: #475569; cursor: pointer; white-space: nowrap;
+  }
+  .sf-phase-btn.is-test.is-active { background: #059669; color: #FFFFFF; }
+  .sf-phase-btn.is-prod.is-active { background: #DC2626; color: #FFFFFF; }
+
+  .sf-kpi-bar {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) auto; gap: 8px; align-items: center;
+    padding-top: 8px; border-top: 1px solid #E2E8F0;
+  }
+  @media (max-width: 1080px) { .sf-kpi-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .sf-kpi-tile {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 6px 11px; border-radius: 7px; border: 1px solid #E2E8F0; background: #F8FAFC;
+    cursor: pointer; text-align: left;
+  }
+  .sf-kpi-tile:hover { border-color: #94A3B8; background: #F1F5F9; }
+  .sf-kpi-lbl { font-size: 11px; font-weight: 700; color: #475569; white-space: nowrap; }
+  .sf-kpi-num { font-size: 15px; font-weight: 800; color: #0F172A; font-family: 'Inter', sans-serif; white-space: nowrap; }
+  .sf-kpi-num.c-green { color: #059669; }
+  .sf-kpi-num.c-amber { color: #D97706; }
+  .sf-kpi-num.c-blue  { color: #0176D3; }
+  .sf-kpi-num.c-slate { color: #475569; }
+
+  /* 信号連動の送信ボタン（未完了＝赤 / 送信可＝鮮やかな緑） */
+  .sf-send-cta {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 8px 15px; border-radius: 8px; font-size: 12.5px; font-weight: 800;
+    border: 1.5px solid transparent; cursor: pointer; white-space: nowrap; transition: all 0.16s;
+  }
+  .sf-send-cta.is-ready-green {
+    background: #16A34A; border-color: #15803D; color: #FFFFFF;
+    box-shadow: 0 3px 10px rgba(22, 163, 74, 0.28);
+  }
+  .sf-send-cta.is-ready-green:hover { background: #15803D; }
+  .sf-send-cta.is-blocked-red {
+    background: #FEE2E2; border-color: #EF4444; color: #B91C1C;
+  }
+  .sf-send-cta.is-blocked-red:hover { background: #FECACA; }
+
+  /* 2ペイン（右カラムは画面スクロール時も追従し、左の文面は一面で全文展開） */
+  .sf-workspace {
+    display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 12px; align-items: start;
+  }
+  @media (max-width: 1024px) { .sf-workspace { grid-template-columns: 1fr; } }
+
+  .sf-composer-card {
+    background: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 10px;
+    display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+  }
+  .sf-composer-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 9px 14px; background: #F8FAFC; border-bottom: 1px solid #CBD5E1;
+  }
+  .sf-doc-nav-group { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 260px; }
+  .sf-nav-arrow {
+    width: 32px; height: 32px; border-radius: 6px; border: 1px solid #CBD5E1; background: #FFFFFF;
+    font-weight: 800; color: #334155; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .sf-nav-arrow:hover { background: #EFF6FF; border-color: #0176D3; color: #0176D3; }
+  .sf-doc-picker-sel {
+    flex: 1; min-width: 0; max-width: 340px; height: 32px; padding: 0 9px;
+    border-radius: 6px; border: 1.5px solid #94A3B8; font-size: 13px; font-weight: 800; color: #0F172A;
+  }
+  .sf-doc-pos { font-size: 11.5px; font-weight: 700; color: #64748B; white-space: nowrap; }
+
+  .sf-mail-meta { padding: 10px 14px; border-bottom: 1px solid #E2E8F0; display: flex; flex-direction: column; gap: 7px; }
+  .sf-meta-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; gap: 8px; }
+  .sf-meta-lbl { font-size: 11.5px; font-weight: 800; color: #64748B; }
+  .sf-to-dummy-safe {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+    padding: 6px 11px; border-radius: 6px; background: #ECFDF5; border: 1.5px solid #10B981;
+    color: #065F46; font-size: 12.5px; font-weight: 800;
+  }
+  .sf-to-dummy-sub { font-size: 11px; font-weight: 600; color: #047857; }
+  .sf-meta-input {
+    width: 100%; box-sizing: border-box; height: 33px; padding: 0 10px;
+    border: 1px solid #CBD5E1; border-radius: 6px; font-size: 13px; color: #0F172A;
+  }
+  .sf-meta-input.is-prod-to { border: 1.5px solid #EF4444; background: #FFF1F2; font-weight: 800; color: #991B1B; }
+  .sf-meta-input.is-subj { font-weight: 700; }
+
+  /* 文面をスクロールなしで一面すべて表示する自動伸長テキストエリア */
+  .sf-body-wrap { padding: 10px 14px 16px; display: flex; flex-direction: column; }
+  .sf-body-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; font-size: 11px; font-weight: 700; color: #64748B; }
+  .sf-body-textarea {
+    width: 100%; box-sizing: border-box; min-height: 520px; overflow-y: hidden;
+    padding: 16px 18px; border: 1.5px solid #CBD5E1; border-radius: 8px;
+    font-family: 'Noto Sans JP', sans-serif; font-size: 13.5px; line-height: 1.72;
+    color: #0F172A; background: #FCFDFE; resize: vertical;
+  }
+  .sf-body-textarea:focus { border-color: #0176D3; background: #FFFFFF; outline: none; }
+
+  /* 右ペイン（スティッキー追従・信号機＆送信ボタン） */
+  .sf-signal-card {
+    position: sticky; top: 64px; background: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 10px;
+    display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+  }
+  .sf-signal-head {
+    padding: 10px 14px; background: #F8FAFC; border-bottom: 1px solid #CBD5E1;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .sf-signal-title { font-size: 13px; font-weight: 800; color: #0F172A; margin: 0; }
+  .sf-traffic-housing { display: inline-flex; align-items: center; gap: 5px; background: #1E293B; padding: 4px 8px; border-radius: 999px; }
+  .sf-lamp { width: 11px; height: 11px; border-radius: 50%; background: #475569; opacity: 0.35; }
+  .sf-lamp.is-lit-red    { background: #EF4444; opacity: 1; box-shadow: 0 0 7px #EF4444; }
+  .sf-lamp.is-lit-yellow { background: #F59E0B; opacity: 1; box-shadow: 0 0 7px #F59E0B; }
+  .sf-lamp.is-lit-green  { background: #10B981; opacity: 1; box-shadow: 0 0 7px #10B981; }
+
+  .sf-signal-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .sf-rail-list { display: flex; flex-direction: column; gap: 7px; }
+  .sf-rail-step { display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px; border-radius: 8px; border: 1.5px solid #E2E8F0; background: #F8FAFC; }
+  .sf-rail-step.is-pass { border-color: #86EFAC; background: #F0FDF4; }
+  .sf-rail-step.is-fail { border-color: #FCA5A5; background: #FEF2F2; }
+  .sf-rail-step.is-lock { border-color: #CBD5E1; background: #F1F5F9; opacity: 0.85; }
+  .sf-signal-dot {
+    width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0; margin-top: 1px;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 900; color: #FFFFFF; background: #94A3B8;
+  }
+  .sf-rail-step.is-pass .sf-signal-dot { background: #16A34A; }
+  .sf-rail-step.is-fail .sf-signal-dot { background: #DC2626; }
+  .sf-rail-info { flex: 1; min-width: 0; }
+  .sf-rail-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .sf-rail-name { font-size: 12px; font-weight: 800; color: #0F172A; }
+  .sf-rail-tag { font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+  .sf-rail-step.is-pass .sf-rail-tag { background: #DCFCE7; color: #166534; }
+  .sf-rail-step.is-fail .sf-rail-tag { background: #FEE2E2; color: #991B1B; }
+  .sf-rail-desc { font-size: 11px; color: #475569; margin-top: 2px; line-height: 1.4; word-break: break-word; }
+  .sf-rail-step.is-fail .sf-rail-desc { color: #B91C1C; font-weight: 600; }
+
+  .sf-approve-box { padding-top: 10px; border-top: 1.5px solid #E2E8F0; display: flex; flex-direction: column; gap: 8px; }
+  .sf-approve-btn-lbl {
+    display: flex; align-items: center; gap: 8px; padding: 9px 11px; border-radius: 8px;
+    border: 1.5px solid #0176D3; background: #EFF6FF; color: #0F172A; font-size: 12px; font-weight: 800; cursor: pointer; user-select: none;
+  }
+  .sf-approve-btn-lbl.is-checked { border-color: #16A34A; background: #DCFCE7; color: #065F46; }
+  .sf-approve-btn-lbl.is-disabled { border-color: #CBD5E1; background: #F1F5F9; color: #94A3B8; cursor: not-allowed; }
+  .sf-approve-btn-lbl input { width: 16px; height: 16px; accent-color: #16A34A; margin: 0; }
+  .sf-lock-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 10px; border-radius: 7px; background: #EEF2FF; border: 1px solid #C7D2FE; font-size: 11.5px; font-weight: 700; color: #3730A3; }
+
+  .sf-modal-panel { background: #FFFFFF; border-radius: 12px; width: 95%; max-width: 880px; max-height: 88vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 48px rgba(15, 23, 42, 0.28); border: 1px solid #94A3B8; }
+  .sf-list-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .sf-list-tbl th { position: sticky; top: 0; z-index: 5; background: #F1F5F9; color: #334155; padding: 8px 10px; text-align: left; font-weight: 800; border-bottom: 1.5px solid #CBD5E1; white-space: nowrap; }
+  .sf-list-tbl td { padding: 8px 10px; border-bottom: 1px solid #E2E8F0; vertical-align: middle; }
+  .sf-list-tbl tr.is-active-row td { background: #EFF6FF; }
+  .fc-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+  .fc-badge.is-ok   { background: #DCFCE7; color: #166534; border: 1px solid #86EFAC; }
+  .fc-badge.is-ng   { background: #FEE2E2; color: #991B1B; border: 1px solid #FCA5A5; }
+  .fc-badge.is-sent { background: #E0E7FF; color: #3730A3; border: 1px solid #A5B4FC; }
+  .mail-confirm-panel { background: #FFFFFF; border-radius: 12px; width: 94%; max-width: 640px; max-height: 88vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 50px rgba(15, 23, 42, 0.3); border: 2px solid #16A34A; }
+  .mail-confirm-panel.is-prod { border-color: #DC2626; }
+  .mail-confirm-recips { max-height: 220px; overflow-y: auto; border: 1px solid #E2E8F0; border-radius: 8px; background: #F8FAFC; padding: 8px 10px; margin: 10px 0; font-size: 12px; }
+  .mail-confirm-recip-row { display: flex; justify-content: space-between; gap: 8px; padding: 6px 4px; border-bottom: 1px dashed #E2E8F0; }
+</style>

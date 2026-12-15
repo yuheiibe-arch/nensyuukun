@@ -1,0 +1,177 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_mail_main.html : ④ 契約メール 状態保持・イベント結線・ライフサイクル
+ * 設計鉄則               : 1ファイル175行以内（300行上限厳守）
+ * ============================================================================
+ */
+var ModeMail = (function () {
+  var st = {
+    initialized: false,
+    senderInitialized: false,
+    subView: 'compose',
+    isTestMode: true,
+    confirmForm: { formReady: false, externalAccessible: true },
+    packages: [],
+    activeIdx: 0,
+    pendingTargets: [],
+    trackerRecords: []
+  };
+
+  function setPhaseMode_(testFlag) {
+    st.isTestMode = !!testFlag;
+    document.getElementById('btnPhaseTest').classList.toggle('is-active', st.isTestMode);
+    document.getElementById('btnPhaseProd').classList.toggle('is-active', !st.isTestMode);
+    ModeMailRender.paintAll(st);
+  }
+
+  function getQueuedValidTargets_() {
+    return st.packages.filter(function (p) {
+      return p.selectedForSend && p.humanReviewed && !ModeMailRender.isSentLocked(p) && p.audit && p.audit.allPassed;
+    });
+  }
+
+  function onEditorInput_() {
+    var p = st.packages[st.activeIdx];
+    if (!p) return;
+    if (!st.isTestMode) p.to = document.getElementById('mailEditTo').value.trim();
+    p.subject = document.getElementById('mailEditSubject').value;
+    p.body = document.getElementById('mailEditBody').value;
+    ModeMailRender.autoFitBodyHeight();
+    p.audit = MailFactChecker.evaluatePackage(p);
+    if (!p.audit.allPassed) { p.humanReviewed = false; p.selectedForSend = false; }
+    ModeMailRender.paintAll(st);
+  }
+
+  function bindEvents_() {
+    document.querySelectorAll('#mailSubViewSeg .seg-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        st.subView = btn.dataset.mview;
+        document.querySelectorAll('#mailSubViewSeg .seg-btn').forEach(function (b) { b.classList.toggle('is-active', b.dataset.mview === st.subView); });
+        document.getElementById('mailComposePane').style.display = st.subView === 'compose' ? 'block' : 'none';
+        document.getElementById('mailTrackerPane').style.display = st.subView === 'tracker' ? 'block' : 'none';
+        if (st.subView === 'tracker') ModeMailActions.loadAndSyncTracker(st);
+      });
+    });
+
+    document.getElementById('btnPhaseTest').addEventListener('click', function () { setPhaseMode_(true); });
+    document.getElementById('btnPhaseProd').addEventListener('click', function () { setPhaseMode_(false); });
+    document.getElementById('mailCategorySelect').addEventListener('change', function () { ModeMailActions.loadPackages(st); });
+    document.getElementById('mailFySelect').addEventListener('change', function () {
+      if (st.subView === 'tracker') ModeMailActions.loadAndSyncTracker(st); else ModeMailActions.loadPackages(st);
+    });
+    document.getElementById('mailSenderNameInput').addEventListener('change', function () {
+      st.senderInitialized = true;
+      ModeMailActions.loadPackages(st);
+    });
+    document.getElementById('btnMailReload').addEventListener('click', function () { ModeMailActions.loadPackages(st); });
+    document.getElementById('btnSetupConfirmForm').addEventListener('click', function () { ModeMailActions.setupAndDiagnoseForm(st); });
+    document.getElementById('btnPreviewConfirmPage').addEventListener('click', function () { ModeMailActions.previewDoctorConfirmPage(st); });
+
+    document.getElementById('mailDoctorQuickSelect').addEventListener('change', function (e) { st.activeIdx = Number(e.target.value) || 0; ModeMailRender.paintAll(st); });
+    document.getElementById('btnMailPrevDoc').addEventListener('click', function () { if (st.packages.length) { st.activeIdx = (st.activeIdx - 1 + st.packages.length) % st.packages.length; ModeMailRender.paintAll(st); } });
+    document.getElementById('btnMailNextDoc').addEventListener('click', function () { if (st.packages.length) { st.activeIdx = (st.activeIdx + 1) % st.packages.length; ModeMailRender.paintAll(st); } });
+
+    document.querySelectorAll('[data-open-list]').forEach(function (tile) {
+      tile.addEventListener('click', function () {
+        document.getElementById('mailListFilterSelect').value = tile.dataset.openList;
+        ModeMailRender.paintListModal(st);
+        document.getElementById('mailDoctorSelectModal').style.display = 'flex';
+      });
+    });
+    document.getElementById('btnOpenDoctorListModal').addEventListener('click', function () {
+      document.getElementById('mailListFilterSelect').value = 'ALL';
+      ModeMailRender.paintListModal(st);
+      document.getElementById('mailDoctorSelectModal').style.display = 'flex';
+    });
+    document.getElementById('btnCloseDoctorPop').addEventListener('click', function () { document.getElementById('mailDoctorSelectModal').style.display = 'none'; });
+    document.getElementById('btnDoneDoctorPop').addEventListener('click', function () { document.getElementById('mailDoctorSelectModal').style.display = 'none'; });
+    document.getElementById('mailSearchInput').addEventListener('input', function () { ModeMailRender.paintListModal(st); });
+    document.getElementById('mailListFilterSelect').addEventListener('change', function () { ModeMailRender.paintListModal(st); });
+
+    document.getElementById('btnBulkApproveAllPass').addEventListener('click', function () {
+      var cnt = 0;
+      st.packages.forEach(function (p) {
+        if (!ModeMailRender.isSentLocked(p) && p.audit && p.audit.allPassed) { p.humanReviewed = true; p.selectedForSend = true; cnt++; }
+      });
+      AppStore.showToast('信号クリア済みの ' + cnt + ' 名を一括チェックONにしました');
+      ModeMailRender.paintAll(st);
+    });
+    document.getElementById('btnBulkClearSelection').addEventListener('click', function () {
+      st.packages.forEach(function (p) { p.humanReviewed = false; p.selectedForSend = false; });
+      ModeMailRender.paintAll(st);
+    });
+    document.getElementById('btnProceedSendFromList').addEventListener('click', function () {
+      document.getElementById('mailDoctorSelectModal').style.display = 'none';
+      ModeMailActions.openConfirmWithTargets(st, getQueuedValidTargets_());
+    });
+
+    document.getElementById('chkHumanReviewed').addEventListener('change', function (e) {
+      var p = st.packages[st.activeIdx];
+      if (!p || ModeMailRender.isSentLocked(p) || !p.audit || !p.audit.allPassed) { e.target.checked = false; return; }
+      p.humanReviewed = e.target.checked;
+      p.selectedForSend = e.target.checked;
+      ModeMailRender.paintAll(st);
+    });
+
+    document.getElementById('btnSendCurrentSingle').addEventListener('click', function () {
+      var p = st.packages[st.activeIdx];
+      if (!p) return;
+      if (ModeMailRender.isSentLocked(p)) { AppStore.showToast('本番送信済ロック中です。再送時はロックを外してください'); return; }
+      if (!p.audit || !p.audit.allPassed) { AppStore.showToast('赤信号の要確認項目を解消してから送信してください'); return; }
+      if (!p.humanReviewed) { AppStore.showToast('すぐ上の「STEP 1：目視確認完了チェック」を入れて緑ボタンにしてください'); return; }
+      ModeMailActions.openConfirmWithTargets(st, [p]);
+    });
+
+    document.getElementById('btnApproveAndNext').addEventListener('click', function () {
+      var p = st.packages[st.activeIdx];
+      if (p && !ModeMailRender.isSentLocked(p) && p.audit && p.audit.allPassed) {
+        p.humanReviewed = true; p.selectedForSend = true;
+      }
+      if (st.packages.length > 1) st.activeIdx = (st.activeIdx + 1) % st.packages.length;
+      ModeMailRender.paintAll(st);
+    });
+
+    document.getElementById('chkSentLockActive').addEventListener('change', function (e) {
+      var p = st.packages[st.activeIdx];
+      if (!p) return;
+      p.sentLockEnabled = !!e.target.checked;
+      if (p.sentLockEnabled) { p.humanReviewed = false; p.selectedForSend = false; }
+      ModeMailRender.paintAll(st);
+    });
+
+    ['mailEditTo', 'mailEditSubject', 'mailEditBody'].forEach(function (id) { document.getElementById(id).addEventListener('input', onEditorInput_); });
+
+    document.getElementById('btnOpenTplModal').addEventListener('click', function () { document.getElementById('mailTplModal').style.display = 'flex'; });
+    document.getElementById('btnCloseTplModal').addEventListener('click', function () { document.getElementById('mailTplModal').style.display = 'none'; });
+    document.getElementById('btnCancelTplModal').addEventListener('click', function () { document.getElementById('mailTplModal').style.display = 'none'; });
+    document.getElementById('btnSaveMailTpl').addEventListener('click', function () { ModeMailActions.saveTemplateAndReload(st); });
+
+    document.getElementById('btnOpenBulkSendModal').addEventListener('click', function () {
+      ModeMailActions.openConfirmWithTargets(st, getQueuedValidTargets_());
+    });
+    document.getElementById('btnCloseMailConfirm').addEventListener('click', function () { document.getElementById('mailSendConfirmModal').style.display = 'none'; });
+    document.getElementById('btnCancelMailConfirm').addEventListener('click', function () { document.getElementById('mailSendConfirmModal').style.display = 'none'; });
+    document.getElementById('chkFinalSendConsent').addEventListener('change', function () { ModeMailActions.syncConfirmExecBtn(st); });
+    document.getElementById('inpProdConfirmWord').addEventListener('input', function () { ModeMailActions.syncConfirmExecBtn(st); });
+    document.getElementById('btnExecuteMailSend').addEventListener('click', function () { ModeMailActions.executeSendBatch(st); });
+    document.getElementById('btnSyncGmailReplies').addEventListener('click', function () { ModeMailActions.loadAndSyncTracker(st); });
+  }
+
+  function boot() {
+    var host = document.getElementById('view-mail');
+    if (!host || typeof ModeMailView === 'undefined') return;
+    if (!st.initialized || !document.getElementById('mailCategorySelect')) {
+      st.initialized = true;
+      var fy = AppStore.getActiveFiscalYear();
+      ModeMailView.renderShell(host, fy, fy - 1);
+      bindEvents_();
+    }
+    ModeMailActions.loadPackages(st);
+  }
+
+  AppStore.onDataReady(function (stObj) { if (stObj.activeMode === 'mail') boot(); });
+  AppStore.onDomReady(function () { if (AppStore.state.activeMode === 'mail') boot(); });
+  return {};
+})();
+</script>

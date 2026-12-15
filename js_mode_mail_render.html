@@ -1,0 +1,237 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_mail_render.html : ④ 契約メールUI 描画専用（一面自動伸長・承諾表示連動）
+ * 設計鉄則                 : 1ファイル215行以内（300行上限厳守）
+ * ============================================================================
+ */
+var ModeMailRender = (function () {
+  function isSentLocked(p) {
+    if (!p || !p.sentInfo || p.sentInfo.mode !== '本番送信') return false;
+    return p.sentLockEnabled !== false;
+  }
+
+  function autoFitBodyHeight() {
+    var ta = document.getElementById('mailEditBody');
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = Math.max(540, ta.scrollHeight + 18) + 'px';
+  }
+
+  function computeMetrics(packages) {
+    var m = { total: packages.length, pass: 0, stop: 0, queued: 0, sent: 0 };
+    packages.forEach(function (p) {
+      if (p.sentInfo && p.sentInfo.mode === '本番送信') m.sent++;
+      var locked = isSentLocked(p);
+      var ok = !!(p.audit && p.audit.allPassed);
+      if (ok && !locked) m.pass++;
+      if (!ok && !locked) m.stop++;
+      if (p.selectedForSend && !locked) m.queued++;
+    });
+    return m;
+  }
+
+  function paintAll(st) {
+    var m = computeMetrics(st.packages);
+    document.getElementById('kpiTotalCnt').textContent = m.total;
+    document.getElementById('kpiPassCnt').textContent = m.pass;
+    document.getElementById('kpiStopCnt').textContent = m.stop;
+    document.getElementById('kpiQueuedCnt').textContent = m.queued;
+    document.getElementById('kpiSentCnt').textContent = m.sent;
+
+    var bulkBtn = document.getElementById('btnOpenBulkSendModal');
+    if (m.queued > 0) {
+      bulkBtn.className = 'sf-send-cta is-ready-green';
+      bulkBtn.textContent = (st.isTestMode ? '🟢 ダミー一括送信へ (' : '🟢 本番一括送信へ (') + m.queued + '名)';
+    } else {
+      bulkBtn.className = 'sf-send-cta is-blocked-red';
+      bulkBtn.textContent = '🔴 一括送信（未チェック 0名）';
+    }
+
+    var qSel = document.getElementById('mailDoctorQuickSelect');
+    var posLbl = document.getElementById('mailDocPosLabel');
+    if (!st.packages.length) {
+      qSel.innerHTML = '<option value="">計算済の送付対象医師がいません</option>';
+      posLbl.textContent = '0 / 0';
+    } else {
+      if (st.activeIdx >= st.packages.length || st.activeIdx < 0) st.activeIdx = 0;
+      posLbl.textContent = (st.activeIdx + 1) + ' / ' + st.packages.length;
+      qSel.innerHTML = st.packages.map(function (p, i) {
+        var icon = isSentLocked(p) ? '🔒 ' : (p.humanReviewed ? '🟢 ' : ((p.audit && p.audit.allPassed) ? '🟡 ' : '🔴 '));
+        return '<option value="' + i + '" ' + (i === st.activeIdx ? 'selected' : '') + '>' +
+          icon + AppStore.escHtml(p.name) + '（' + AppStore.escHtml(p.mainClinic || p.dept) + '）</option>';
+      }).join('');
+    }
+
+    paintActiveRecord(st);
+    if (document.getElementById('mailDoctorSelectModal').style.display === 'flex') {
+      paintListModal(st);
+    }
+  }
+
+  function paintActiveRecord(st) {
+    var p = st.packages[st.activeIdx];
+    var rail = document.getElementById('mailSignalRail');
+    var sumMsg = document.getElementById('mailSignalSummaryMsg');
+    var rowDummy = document.getElementById('rowDummySafeTo');
+    var rowProd = document.getElementById('rowProdRealTo');
+    var verifyNote = document.getElementById('mailMasterVerifyNote');
+    var revChk = document.getElementById('chkHumanReviewed');
+    var revLbl = document.getElementById('lblHumanReviewChk');
+    var revTxt = document.getElementById('txtHumanReviewBtn');
+    var singleBtn = document.getElementById('btnSendCurrentSingle');
+    var lockBar = document.getElementById('mailSentLockBar');
+    var lockChk = document.getElementById('chkSentLockActive');
+    var lockTxt = document.getElementById('txtSentLockLabel');
+    var lampR = document.getElementById('lampRed'), lampY = document.getElementById('lampYellow'), lampG = document.getElementById('lampGreen');
+
+    lampR.className = 'sf-lamp'; lampY.className = 'sf-lamp'; lampG.className = 'sf-lamp';
+    rowDummy.style.display = st.isTestMode ? 'grid' : 'none';
+    rowProd.style.display = st.isTestMode ? 'none' : 'grid';
+
+    if (!p) {
+      sumMsg.textContent = '先に「一括計算」タブで台帳転記を完了してください';
+      rail.innerHTML = ''; verifyNote.textContent = '';
+      document.getElementById('mailEditTo').value = '';
+      document.getElementById('mailEditSubject').value = '';
+      document.getElementById('mailEditBody').value = '';
+      revChk.checked = false; revChk.disabled = true; revLbl.className = 'sf-approve-btn-lbl is-disabled';
+      singleBtn.className = 'sf-send-cta is-blocked-red'; singleBtn.textContent = '🔴 送信対象なし';
+      lockBar.style.display = 'none';
+      return;
+    }
+
+    verifyNote.textContent = p.to ? '（医師マスタ照会OK・本人宛送信ブロック中）' : '（※医師マスタにアドレス未登録）';
+
+    var hasProdSent = !!(p.sentInfo && p.sentInfo.mode === '本番送信');
+    var sentTxt = p.sentInfo
+      ? ('前回' + p.sentInfo.mode + '：' + p.sentInfo.sentAt + (p.sentInfo.confirmStatus ? ' ｜ ' + p.sentInfo.confirmStatus : ''))
+      : '';
+    document.getElementById('mailPrevSentBadge').textContent = sentTxt;
+    lockBar.style.display = hasProdSent ? 'flex' : 'none';
+    if (hasProdSent) {
+      lockChk.checked = isSentLocked(p);
+      lockTxt.textContent = lockChk.checked ? '🔒 本番送信済ロック中' : '🔓 ロック解除中（再送可）';
+    }
+
+    var locked = isSentLocked(p);
+    var allPass = !!(p.audit && p.audit.allPassed);
+    var readyToSend = !locked && allPass && p.humanReviewed;
+
+    if (locked) {
+      sumMsg.innerHTML = '🔒 本番送信完了済（' + AppStore.escHtml((p.sentInfo && p.sentInfo.confirmStatus) || '未確認') + '）';
+    } else if (!allPass) {
+      lampR.classList.add('is-lit-red');
+      sumMsg.innerHTML = '<span style="color:#DC2626;">🔴 赤信号：下の要確認項目を修正してください</span>';
+    } else if (!p.humanReviewed) {
+      lampY.classList.add('is-lit-yellow');
+      sumMsg.innerHTML = '<span style="color:#D97706;">🟡 黄信号：自動監査クリア！STEP 1 にチェックを入れてください</span>';
+    } else {
+      lampG.classList.add('is-lit-green');
+      sumMsg.innerHTML = '<span style="color:#16A34A;">🟢 青信号：送信準備OK！下の緑ボタンから送信できます</span>';
+    }
+
+    var checks = (p.audit && p.audit.checks) || [];
+    rail.innerHTML = checks.map(function (c, i) {
+      var cls = locked ? 'is-lock' : (c.passed ? 'is-pass' : 'is-fail');
+      var detailTxt = (st.isTestMode && c.key === 'address' && c.passed)
+        ? ('医籍 ' + p.medNo + ' 医師マスタ照会OK（ダミー宛先保護中）')
+        : c.detail;
+      return '<div class="sf-rail-step ' + cls + '">' +
+        '<span class="sf-signal-dot">' + (c.passed ? '✓' : '!') + '</span>' +
+        '<div class="sf-rail-info">' +
+          '<div class="sf-rail-top">' +
+            '<span class="sf-rail-name">' + (i + 1) + '. ' + AppStore.escHtml(c.label) + '</span>' +
+            '<span class="sf-rail-tag">' + (c.passed ? 'OK' : '要確認') + '</span>' +
+          '</div>' +
+          '<div class="sf-rail-desc">' + AppStore.escHtml(detailTxt) + '</div>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+
+    var canCheck = !locked && allPass;
+    if (!canCheck) { p.humanReviewed = false; p.selectedForSend = false; }
+    revChk.disabled = !canCheck;
+    revChk.checked = !!p.humanReviewed;
+    revLbl.className = 'sf-approve-btn-lbl' + (!canCheck ? ' is-disabled' : (p.humanReviewed ? ' is-checked' : ''));
+    revTxt.textContent = p.humanReviewed ? '✓ STEP 1：目視確認完了済' : 'STEP 1：文面・金額を目視確認しました';
+
+    if (readyToSend) {
+      singleBtn.className = 'sf-send-cta is-ready-green';
+      singleBtn.textContent = st.isTestMode
+        ? ('🟢 STEP 2：' + p.name + '先生分をダミー送信 ▶')
+        : ('🟢 STEP 2：' + p.name + '先生本人へ本番送信 ▶');
+    } else {
+      singleBtn.className = 'sf-send-cta is-blocked-red';
+      singleBtn.textContent = locked
+        ? '🔒 送信済ロック中'
+        : (!allPass ? '🔴 自動チェック未通過（送信不可）' : '🔴 STEP 1 の確認チェックを入れてください');
+    }
+
+    if (document.activeElement !== document.getElementById('mailEditTo')) document.getElementById('mailEditTo').value = p.to || '';
+    if (document.activeElement !== document.getElementById('mailEditSubject')) document.getElementById('mailEditSubject').value = p.subject || '';
+    if (document.activeElement !== document.getElementById('mailEditBody')) {
+      document.getElementById('mailEditBody').value = p.body || '';
+      autoFitBodyHeight();
+    }
+  }
+
+  function paintListModal(st) {
+    var q = String((document.getElementById('mailSearchInput') || {}).value || '').trim().toLowerCase();
+    var flt = document.getElementById('mailListFilterSelect').value || 'ALL';
+    var tbody = document.getElementById('mailPopListTbody');
+    var rows = [];
+
+    st.packages.forEach(function (p, idx) {
+      var locked = isSentLocked(p), ok = !!(p.audit && p.audit.allPassed);
+      if (flt === 'PASS' && (!ok || locked)) return;
+      if (flt === 'STOP' && (ok || locked)) return;
+      if (flt === 'QUEUED' && (!p.selectedForSend || locked)) return;
+      if (flt === 'SENT' && !(p.sentInfo && p.sentInfo.mode === '本番送信')) return;
+      if (q && (p.name + ' ' + p.mainClinic + ' ' + p.to).toLowerCase().indexOf(q) === -1) return;
+
+      var canSelect = !locked && ok;
+      var addrInfo = st.isTestMode ? (p.to ? '照会OK（ダミー保護中）' : '未登録') : (p.to || '未登録');
+      var badgeHtml = locked ? '<span class="fc-badge is-sent">🔒 送信完了</span>' : (ok ? '<span class="fc-badge is-ok">🟢 クリア</span>' : '<span class="fc-badge is-ng">🔴 要確認</span>');
+      var confTxt = (p.sentInfo && p.sentInfo.confirmStatus) ? p.sentInfo.confirmStatus : '未送信';
+
+      rows.push(
+        '<tr class="' + (idx === st.activeIdx ? 'is-active-row' : '') + '">' +
+          '<td><input type="checkbox" data-list-chk="' + idx + '" ' + (p.selectedForSend ? 'checked' : '') + ' ' + (canSelect ? '' : 'disabled') + ' style="width:16px;height:16px;cursor:pointer;"></td>' +
+          '<td><b>' + AppStore.escHtml(p.name) + '</b><div style="font-size:11px;color:#64748B;">' + AppStore.escHtml(p.mainClinic || p.dept) + '</div></td>' +
+          '<td style="font-size:11.5px;color:' + (p.to ? '#059669' : '#DC2626') + ';font-weight:700;">' + AppStore.escHtml(addrInfo) + '</td>' +
+          '<td>' + badgeHtml + '</td>' +
+          '<td style="font-size:11.5px;font-weight:700;">' + AppStore.escHtml(confTxt) + '</td>' +
+          '<td><button type="button" class="btn-ghost" data-list-jump="' + idx + '" style="padding:3px 9px;font-size:11px;">開く</button></td>' +
+        '</tr>'
+      );
+    });
+
+    tbody.innerHTML = rows.length ? rows.join('') : '<tr><td colspan="6" style="padding:22px;text-align:center;color:#94A3B8;">該当する医師がいません</td></tr>';
+    document.getElementById('mailModalSelSummary').textContent = '送信予約選択中：' + computeMetrics(st.packages).queued + ' 名';
+
+    tbody.querySelectorAll('input[data-list-chk]').forEach(function (cb) {
+      cb.addEventListener('change', function () {
+        var p = st.packages[Number(cb.dataset.listChk)];
+        if (p) { p.humanReviewed = cb.checked; p.selectedForSend = cb.checked; paintAll(st); }
+      });
+    });
+    tbody.querySelectorAll('button[data-list-jump]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        st.activeIdx = Number(btn.dataset.listJump);
+        document.getElementById('mailDoctorSelectModal').style.display = 'none';
+        paintAll(st);
+      });
+    });
+  }
+
+  return {
+    isSentLocked: isSentLocked,
+    autoFitBodyHeight: autoFitBodyHeight,
+    computeMetrics: computeMetrics,
+    paintAll: paintAll,
+    paintActiveRecord: paintActiveRecord,
+    paintListModal: paintListModal
+  };
+})();
+</script>

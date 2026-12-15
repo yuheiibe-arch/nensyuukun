@@ -1,0 +1,267 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_mail_view.html : ④ 契約メール送信UI（確認フォームプレビュー・承諾追跡付）
+ * 設計鉄則               : 1ファイル225行以内（300行上限厳守）
+ * ============================================================================
+ */
+var ModeMailView = (function () {
+  function renderShell(host, fy, prevFy) {
+    host.innerHTML =
+      '<div class="sf-mail-shell">' +
+
+        '<div class="sf-highlight-panel">' +
+          '<div class="sf-hl-top">' +
+            '<div class="sf-hl-controls">' +
+              '<div class="seg-group" id="mailSubViewSeg">' +
+                '<button type="button" class="seg-btn is-active" data-mview="compose">✉️ 契約メール送信</button>' +
+                '<button type="button" class="seg-btn" data-mview="tracker">📊 送信ログ・承諾状況</button>' +
+              '</div>' +
+              '<select id="mailCategorySelect" class="sf-select">' +
+                '<option value="jokin" selected>常勤（確定 ＆ 年収計算済のみ）</option>' +
+                '<option value="pt_kamiki">定期非常勤・上期（4〜9月）</option>' +
+                '<option value="pt_shimoki">定期非常勤・下期（10〜3月）</option>' +
+              '</select>' +
+              '<select id="mailFySelect" class="sf-select">' +
+                '<option value="' + fy + '" selected>' + fy + '年度</option>' +
+                '<option value="' + prevFy + '">' + prevFy + '年度</option>' +
+              '</select>' +
+              '<input type="text" id="mailSenderNameInput" class="sf-input-sm" value="" placeholder="担当者自動" title="除外アカウントのB列（例：伊瓶 雄平）から自動読込">' +
+              '<button type="button" class="btn-ghost" id="btnSetupConfirmForm" style="padding:5px 10px;font-size:12px;">⚙️ 確認フォーム診断</button>' +
+              '<button type="button" class="btn-ghost" id="btnOpenTplModal" style="padding:5px 10px;font-size:12px;">📝 テンプレ</button>' +
+              '<button type="button" class="btn-ghost" id="btnMailReload" style="padding:5px 9px;font-size:12px;">↻</button>' +
+            '</div>' +
+
+            '<div class="sf-phase-switch" role="group">' +
+              '<button type="button" class="sf-phase-btn is-test is-active" id="btnPhaseTest">' +
+                '🛡️ フェーズ0：ダミー宛先 (doctor-support)' +
+              '</button>' +
+              '<button type="button" class="sf-phase-btn is-prod" id="btnPhaseProd">' +
+                '🚨 本番：医師本人へ送信' +
+              '</button>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="sf-kpi-bar">' +
+            '<button type="button" class="sf-kpi-tile" data-open-list="ALL">' +
+              '<span class="sf-kpi-lbl">📋 計算済・送付対象</span>' +
+              '<span class="sf-kpi-num"><span id="kpiTotalCnt">0</span><small style="font-size:11px;margin-left:2px;">名</small></span>' +
+            '</button>' +
+            '<button type="button" class="sf-kpi-tile" data-open-list="PASS">' +
+              '<span class="sf-kpi-lbl">🟢 信号クリア</span>' +
+              '<span class="sf-kpi-num c-green"><span id="kpiPassCnt">0</span><small style="font-size:11px;margin-left:2px;">名</small></span>' +
+            '</button>' +
+            '<button type="button" class="sf-kpi-tile" data-open-list="STOP">' +
+              '<span class="sf-kpi-lbl">🔴 要確認</span>' +
+              '<span class="sf-kpi-num c-amber"><span id="kpiStopCnt">0</span><small style="font-size:11px;margin-left:2px;">名</small></span>' +
+            '</button>' +
+            '<button type="button" class="sf-kpi-tile" data-open-list="QUEUED">' +
+              '<span class="sf-kpi-lbl">🔵 送信予約済</span>' +
+              '<span class="sf-kpi-num c-blue"><span id="kpiQueuedCnt">0</span><small style="font-size:11px;margin-left:2px;">名</small></span>' +
+            '</button>' +
+            '<button type="button" class="sf-kpi-tile" data-open-list="SENT">' +
+              '<span class="sf-kpi-lbl">🔒 本番送信済</span>' +
+              '<span class="sf-kpi-num c-slate"><span id="kpiSentCnt">0</span><small style="font-size:11px;margin-left:2px;">名</small></span>' +
+            '</button>' +
+
+            '<div style="display:flex;align-items:center;gap:7px;justify-content:flex-end;">' +
+              '<button type="button" class="btn-secondary" id="btnOpenDoctorListModal" style="padding:7px 12px;font-size:12px;white-space:nowrap;">☑ 一覧・一括選択</button>' +
+              '<button type="button" class="sf-send-cta is-blocked-red" id="btnOpenBulkSendModal">🔴 一括送信（0名）</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+
+        '<div id="mailComposePane">' +
+          '<div class="sf-workspace">' +
+
+            '<div class="sf-composer-card">' +
+              '<div class="sf-composer-head">' +
+                '<div class="sf-doc-nav-group">' +
+                  '<button type="button" class="sf-nav-arrow" id="btnMailPrevDoc">◀</button>' +
+                  '<select id="mailDoctorQuickSelect" class="sf-doc-picker-sel"></select>' +
+                  '<button type="button" class="sf-nav-arrow" id="btnMailNextDoc">▶</button>' +
+                  '<span id="mailDocPosLabel" class="sf-doc-pos">0 / 0</span>' +
+                '</div>' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                  '<button type="button" class="btn-secondary" id="btnPreviewConfirmPage" style="padding:5px 10px;font-size:11.5px;border-color:#0176D3;color:#0176D3;">' +
+                    '🔗 医師が見る確認ページをテスト表示' +
+                  '</button>' +
+                  '<span id="mailSourceBadge" style="font-size:11px;color:#64748B;font-weight:700;"></span>' +
+                '</div>' +
+              '</div>' +
+
+              '<div class="sf-mail-meta">' +
+                '<div class="sf-meta-row" id="rowDummySafeTo">' +
+                  '<span class="sf-meta-lbl">送信先 (To)</span>' +
+                  '<div class="sf-to-dummy-safe">' +
+                    '<span>🛡️ doctor-support@caps365.jp（ダミー専用・本人には絶対に届きません）</span>' +
+                    '<span id="mailMasterVerifyNote" class="sf-to-dummy-sub"></span>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="sf-meta-row" id="rowProdRealTo" style="display:none;">' +
+                  '<span class="sf-meta-lbl" style="color:#DC2626;">本番宛先 (To)</span>' +
+                  '<input type="text" id="mailEditTo" class="sf-meta-input is-prod-to">' +
+                '</div>' +
+                '<div class="sf-meta-row">' +
+                  '<span class="sf-meta-lbl">件名</span>' +
+                  '<input type="text" id="mailEditSubject" class="sf-meta-input is-subj">' +
+                '</div>' +
+              '</div>' +
+
+              '<div class="sf-body-wrap">' +
+                '<div class="sf-body-top">' +
+                  '<span>契約案内メール全文（送信時、枠線部分が大きな緑色の「✅ ご契約内容を確認・承諾する」公式ボタンになります）</span>' +
+                  '<span id="mailPrevSentBadge" style="color:#4338CA;"></span>' +
+                '</div>' +
+                '<textarea id="mailEditBody" class="sf-body-textarea"></textarea>' +
+              '</div>' +
+            '</div>' +
+
+            '<div class="sf-signal-card">' +
+              '<div class="sf-signal-head">' +
+                '<h3 class="sf-signal-title">🚦 信号式ファクトチェック</h3>' +
+                '<div class="sf-traffic-housing">' +
+                  '<span class="sf-lamp" id="lampRed"></span>' +
+                  '<span class="sf-lamp" id="lampYellow"></span>' +
+                  '<span class="sf-lamp" id="lampGreen"></span>' +
+                '</div>' +
+              '</div>' +
+
+              '<div class="sf-signal-body">' +
+                '<div id="mailSignalSummaryMsg" style="font-size:12px;font-weight:800;color:#0F172A;"></div>' +
+
+                '<div id="mailSentLockBar" class="sf-lock-bar" style="display:none;">' +
+                  '<span id="txtSentLockLabel">🔒 本番送信済ロック中</span>' +
+                  '<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:11px;">' +
+                    '<input type="checkbox" id="chkSentLockActive" checked><span>ロック</span>' +
+                  '</label>' +
+                '</div>' +
+
+                '<div id="mailSignalRail" class="sf-rail-list"></div>' +
+
+                '<div class="sf-approve-box">' +
+                  '<div style="font-size:11px;font-weight:800;color:#475569;">▼ 送信手順（チェックで緑ボタンに変化）</div>' +
+                  '<label class="sf-approve-btn-lbl is-disabled" id="lblHumanReviewChk">' +
+                    '<input type="checkbox" id="chkHumanReviewed" disabled>' +
+                    '<span id="txtHumanReviewBtn">STEP 1：目視確認完了チェック</span>' +
+                  '</label>' +
+                  '<button type="button" class="sf-send-cta is-blocked-red" id="btnSendCurrentSingle" style="width:100%;padding:11px 14px;font-size:13.5px;">' +
+                    '🔴 チェック未完了（送信不可）' +
+                  '</button>' +
+                  '<button type="button" class="btn-ghost" id="btnApproveAndNext" style="width:100%;padding:6px;font-size:11.5px;font-weight:700;">' +
+                    'まとめて送る場合：予約に追加して次の医師へ ▶' +
+                  '</button>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+
+          '</div>' +
+        '</div>' +
+
+        /* 送信ログ・2タップ承諾状況タブ */
+        '<div id="mailTrackerPane" style="display:none;">' +
+          '<div class="card" style="border:1px solid #CBD5E1;">' +
+            '<div class="card-head" style="background:#F8FAFC;border-bottom:1px solid #CBD5E1;">' +
+              '<h2 class="card-title">📊 送信履歴・医師の2タップ承諾確認ステータス</h2>' +
+              '<button type="button" class="btn-secondary" id="btnSyncGmailReplies">↻ フォーム回答を最新同期</button>' +
+            '</div>' +
+            '<div class="card-body">' +
+              '<div style="overflow-x:auto;">' +
+                '<table class="kv-table" style="min-width:940px;">' +
+                  '<thead><tr><th>承諾ステータス</th><th>確認日時</th><th>医師名（医籍）</th><th>医師コメント</th><th>受付番号</th><th>送信日時 / モード</th><th>実送信先</th></tr></thead>' +
+                  '<tbody id="mailTrackerTbody"></tbody>' +
+                '</table>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+
+      '</div>' +
+
+      /* モーダルA：一覧・一括選択 */
+      '<div class="modal-backdrop" id="mailDoctorSelectModal" style="display:none;z-index:1140;">' +
+        '<div class="sf-modal-panel">' +
+          '<div class="modal-head">' +
+            '<h3 class="modal-title">計算済・送付対象医師の一覧と一括予約</h3>' +
+            '<button type="button" class="icon-close" id="btnCloseDoctorPop">✕</button>' +
+          '</div>' +
+          '<div style="padding:10px 16px;background:#F8FAFC;border-bottom:1px solid #CBD5E1;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+              '<input type="text" id="mailSearchInput" placeholder="🔍 氏名・拠点検索..." style="padding:6px 10px;border-radius:6px;border:1px solid #94A3B8;font-size:12px;width:210px;">' +
+              '<select id="mailListFilterSelect" class="sf-select" style="height:31px;font-size:12px;">' +
+                '<option value="ALL">すべての計算済医師</option>' +
+                '<option value="PASS">🟢 信号クリアのみ</option>' +
+                '<option value="STOP">🔴 要確認のみ</option>' +
+                '<option value="QUEUED">🔵 送信予約済のみ</option>' +
+                '<option value="SENT">🔒 本番送信完了のみ</option>' +
+              '</select>' +
+            '</div>' +
+            '<div style="display:flex;gap:6px;">' +
+              '<button type="button" class="btn-secondary" id="btnBulkApproveAllPass" style="font-size:11.5px;padding:5px 10px;border-color:#16A34A;color:#166534;background:#DCFCE7;">🟢 信号クリア全員を一括チェックON</button>' +
+              '<button type="button" class="btn-ghost" id="btnBulkClearSelection" style="font-size:11.5px;padding:5px 10px;">全解除</button>' +
+            '</div>' +
+          '</div>' +
+          '<div style="flex:1;overflow-y:auto;">' +
+            '<table class="sf-list-tbl">' +
+              '<thead><tr><th style="width:42px;">予約</th><th>医師名 / 拠点</th><th>医師マスタ照会</th><th>信号チェック</th><th>承諾状態</th><th>文面</th></tr></thead>' +
+              '<tbody id="mailPopListTbody"></tbody>' +
+            '</table>' +
+          '</div>' +
+          '<div class="modal-foot" style="justify-content:space-between;">' +
+            '<span id="mailModalSelSummary" style="font-size:12px;font-weight:800;">予約選択中：0 名</span>' +
+            '<div style="display:flex;gap:8px;">' +
+              '<button type="button" class="btn-secondary" id="btnDoneDoctorPop">閉じて個別確認へ</button>' +
+              '<button type="button" class="sf-send-cta is-ready-green" id="btnProceedSendFromList">選択した医師を一括送信確認へ ▶</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+
+      /* モーダルB：テンプレ編集 */
+      '<div class="modal-backdrop" id="mailTplModal" style="display:none;z-index:1145;">' +
+        '<div class="sf-modal-panel" style="max-width:680px;">' +
+          '<div class="modal-head">' +
+            '<h3 class="modal-title">📝 共通メールテンプレートの編集</h3>' +
+            '<button type="button" class="icon-close" id="btnCloseTplModal">✕</button>' +
+          '</div>' +
+          '<div class="modal-body" style="padding:16px 20px;overflow-y:auto;">' +
+            '<div class="field" style="margin-bottom:10px;"><label>件名テンプレート</label><input type="text" id="mailTplSubjInput"></div>' +
+            '<div class="field"><label>本文テンプレート</label><textarea id="mailTplBodyInput" rows="13" class="shift-memo-ta"></textarea></div>' +
+          '</div>' +
+          '<div class="modal-foot">' +
+            '<button type="button" class="btn-ghost" id="btnCancelTplModal">キャンセル</button>' +
+            '<button type="button" class="btn-primary" id="btnSaveMailTpl">保存して再生成</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+
+      /* モーダルC：最終送信確認 */
+      '<div class="modal-backdrop" id="mailSendConfirmModal" style="display:none;z-index:1150;">' +
+        '<div class="mail-confirm-panel" id="mailConfirmPanelBox">' +
+          '<div class="modal-head">' +
+            '<h3 class="modal-title" id="mailConfirmTitle">送信の最終確認</h3>' +
+            '<button type="button" class="icon-close" id="btnCloseMailConfirm">✕</button>' +
+          '</div>' +
+          '<div class="modal-body" style="padding:16px 20px;overflow-y:auto;">' +
+            '<div id="mailConfirmModeSummary" style="padding:10px 12px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px;"></div>' +
+            '<div id="mailConfirmRecipList" class="mail-confirm-recips"></div>' +
+            '<label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:800;color:#0F172A;margin-top:10px;cursor:pointer;">' +
+              '<input type="checkbox" id="chkFinalSendConsent" style="width:16px;height:16px;">' +
+              '<span>送信先・件名・金額・確認ボタン設定を確認しました</span>' +
+            '</label>' +
+            '<div id="mailProdWordGate" style="display:none;margin-top:10px;padding:10px 12px;background:#FFF1F2;border:1.5px solid #FDA4AF;border-radius:8px;">' +
+              '<label style="display:block;font-size:11.5px;font-weight:800;color:#9F1239;margin-bottom:5px;">🚨 本番送信ロック解除：「送信」と入力してください</label>' +
+              '<input type="text" id="inpProdConfirmWord" placeholder="送信" style="width:150px;padding:6px 10px;font-weight:800;border:1.5px solid #E11D48;border-radius:6px;">' +
+            '</div>' +
+          '</div>' +
+          '<div class="modal-foot">' +
+            '<button type="button" class="btn-ghost" id="btnCancelMailConfirm">キャンセル</button>' +
+            '<button type="button" class="sf-send-cta is-ready-green" id="btnExecuteMailSend" disabled>送信を実行する</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  return { renderShell: renderShell };
+})();
+</script>

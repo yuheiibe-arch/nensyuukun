@@ -2,14 +2,14 @@
 /**
  * ============================================================================
  * js_bulk_sorter.html : 一括計算テーブル マルチカラムソート制御（単一責務）
- * 初期並び順          : 東京 → 神奈川 → 埼玉 → 千葉 → 茨城 → 関西（同一地域内は拠点名→医師名順）
+ * 初期並び順          : エリア順（東京→神奈川→埼玉→千葉→茨城→関西）→ 拠点名 → 管理医師 → 一般常勤
  * 設計鉄則            : 1ファイル150行以内 / フィルタ・再計算後もソート状態を自動維持
  * ============================================================================
  */
 var BulkTableSorter = (function () {
   var EVAL_ORDER = { 'S': 1, 'A': 2, 'B': 3, 'C': 4, 'D': 5 };
   var state = {
-    colIdx: 1,       // デフォルト: 1列目（エリア / 拠点）
+    colIdx: 1,       // デフォルト: 1列目（エリア / 主務拠点 → 管理医師 → 一般常勤）
     dir: 'asc',      // 'asc' | 'desc'
     observer: null
   };
@@ -42,6 +42,11 @@ var BulkTableSorter = (function () {
     return docName;
   }
 
+  function getRowMgrRank_(tr) {
+    var mgrCell = tr.children[2];
+    return (mgrCell && /管理/.test(mgrCell.textContent || '')) ? 1 : 2;
+  }
+
   function extractSortKey_(tr, colIdx, colType) {
     var cells = tr.children;
     var td = cells[colIdx];
@@ -50,18 +55,18 @@ var BulkTableSorter = (function () {
     if (colType === 'region') {
       var badge = td.querySelector('span');
       var groupTxt = badge ? badge.textContent.trim() : '';
-      var fullTxt = td.textContent.trim();
+      var fullTxt = (td.querySelector('b') ? td.querySelector('b').textContent : td.textContent).trim();
       var clinicTxt = groupTxt && fullTxt.indexOf(groupTxt) === 0 ? fullTxt.slice(groupTxt.length).trim() : fullTxt;
       var meta = (typeof AppStore !== 'undefined' && clinicTxt) ? AppStore.getClinicMeta(clinicTxt) : null;
       var rank = (typeof ClinicHelper !== 'undefined')
         ? ClinicHelper.getRegionRank(groupTxt || (meta && meta.group), meta && meta.area)
         : 50;
       var docName = cells[0] ? cells[0].textContent.trim() : '';
-      return { rank: rank, clinic: clinicTxt, name: getKanaByName_(docName) };
+      return { rank: rank, clinic: clinicTxt, mgrRank: getRowMgrRank_(tr), name: getKanaByName_(docName) };
     }
 
     if (colType === 'name') {
-      var nm = td.textContent.trim();
+      var nm = (td.querySelector('b') ? td.querySelector('b').textContent : td.textContent).trim();
       return getKanaByName_(nm) + '|' + nm;
     }
 
@@ -85,7 +90,7 @@ var BulkTableSorter = (function () {
 
   function detectColType_(label) {
     var s = String(label || '').replace(/\s+/g, '');
-    if (/エリア|拠点/.test(s)) return 'region';
+    if (/エリア|拠点|主務/.test(s)) return 'region';
     if (/医師名|氏名/.test(s)) return 'name';
     if (/^区分$|管理/.test(s)) return 'mgr';
     if (/評価/.test(s)) return 'eval';
@@ -102,12 +107,13 @@ var BulkTableSorter = (function () {
       if (ka.rank !== kb.rank) return (ka.rank - kb.rank) * sign;
       var cCmp = ka.clinic.localeCompare(kb.clinic, 'ja');
       if (cCmp !== 0) return cCmp * sign;
+      if (ka.mgrRank !== kb.mgrRank) return (ka.mgrRank - kb.mgrRank) * sign;
       return ka.name.localeCompare(kb.name, 'ja');
     }
 
     if (colType === 'num') {
       if (ka === null && kb === null) return a.origIdx - b.origIdx;
-      if (ka === null) return 1;  // 空欄・ハイフンは常に末尾へ
+      if (ka === null) return 1;
       if (kb === null) return -1;
       if (ka !== kb) return (ka - kb) * sign;
       return a.origIdx - b.origIdx;
@@ -124,7 +130,7 @@ var BulkTableSorter = (function () {
   function applyEnhancementAndSort_() {
     var host = getHost_();
     if (!host) return;
-    var table = host.querySelector('table');
+    var table = host.querySelector('#bulkResultTable');
     if (!table) return;
     var theadRow = table.querySelector('thead tr');
     var tbody = table.querySelector('tbody');
@@ -161,7 +167,6 @@ var BulkTableSorter = (function () {
               state.dir = (state.dir === 'asc') ? 'desc' : 'asc';
             } else {
               state.colIdx = idx;
-              // 金額・時間列は初回クリックで「高い順(▼)」、地域・氏名・区分・評価は「昇順(▲)」
               state.dir = (cType === 'num') ? 'desc' : 'asc';
             }
             applyEnhancementAndSort_();

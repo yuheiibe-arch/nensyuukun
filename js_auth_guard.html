@@ -1,12 +1,12 @@
 <script>
 /**
  * ============================================================================
- * js_auth_guard.html : 「既存常勤」「一括計算」タブ暗証番号ロック制御（単一責務）
- * 設計鉄則           : 1ファイル145行以内 / 認識中アカウント表示で設定漏れを即特定
+ * js_auth_guard.html : 「既存常勤」「一括計算」「契約メール・返信」暗証番号ロック制御
+ * 設計鉄則           : 1ファイル165行以内 / 認識中アカウント表示で設定漏れを即特定
  * ============================================================================
  */
 var AuthGuard = (function () {
-  var PROTECTED_MODES = { exist: true, bulk: true };
+  var PROTECTED_MODES = { exist: true, bulk: true, mail: true };
   var SESSION_KEY = 'nenshu_pin_token_v1';
   var pendingMode = null;
 

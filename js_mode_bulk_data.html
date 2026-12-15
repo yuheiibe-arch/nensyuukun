@@ -1,0 +1,176 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_bulk_data.html : ③ 一括計算モード データ照合・計算・PDF保存状態判定
+ * 設計鉄則               : 1ファイル180行以内（300行上限厳守）
+ * ============================================================================
+ */
+var ModeBulkData = (function () {
+  function normPerson(s) {
+    return String(s || '').normalize('NFKC').replace(/^[●★◎▼\s]+/, '').replace(/\s+/g, '').trim();
+  }
+
+  function normMed(v) {
+    var s = String(v === null || v === undefined ? '' : v).normalize('NFKC').replace(/\.0+$/, '').replace(/\D/g, '').trim();
+    return s.replace(/^0+/, '') || s;
+  }
+
+  function getRegionRank_(item) {
+    var meta = AppStore.getClinicMeta(item.mainClinic);
+    return (typeof ClinicHelper !== 'undefined')
+      ? ClinicHelper.getRegionRank(meta.group || item.area, meta.area || item.area)
+      : 50;
+  }
+
+  function sortAreaMgrFulltime(list) {
+    return (list || []).slice().sort(function (a, b) {
+      var ra = getRegionRank_(a), rb = getRegionRank_(b);
+      if (ra !== rb) return ra - rb;
+      var cCmp = String(a.mainClinic || '').localeCompare(String(b.mainClinic || ''), 'ja');
+      if (cCmp !== 0) return cCmp;
+      var ma = a.isManager ? 1 : 2, mb = b.isManager ? 1 : 2;
+      if (ma !== mb) return ma - mb;
+      return String(a.name || '').localeCompare(String(b.name || ''), 'ja');
+    });
+  }
+
+  function isNewHireInFiscalYear_(hireDateStr, calcFy) {
+    var m = String(hireDateStr || '').trim().match(/^(\d{4})[\/\-](\d{1,2})/);
+    if (!m) return false;
+    return (Number(m[2]) >= 4 ? Number(m[1]) : Number(m[1]) - 1) === Number(calcFy);
+  }
+
+  function buildTargetLookup_(targetFy) {
+    var curYr = AppStore.getActiveFiscalYear();
+    var list = (targetFy === curYr ? AppStore.state.contracts2027 : AppStore.state.contracts2026) || [];
+    var byMed = {}, byName = {};
+    list.forEach(function (r) {
+      var m = normMed(r['医籍番号']), n = normPerson(r['医師名']);
+      if (m) byMed[m] = r;
+      if (n) byName[n] = r;
+    });
+    return { byMed: byMed, byName: byName };
+  }
+
+  function computeItems(rawList, calcFy, isSavedLedger) {
+    var prevFy = AppStore.state.prevFiscalYear || (AppStore.getActiveFiscalYear() - 1);
+    var targetLookup = buildTargetLookup_(calcFy);
+
+    var mapped = (rawList || []).map(function (row) {
+      var name = String(row['医師名'] || '').trim();
+      var medRaw = String(row['医籍番号'] || '').replace(/\.0+$/, '').trim();
+      var medKey = normMed(medRaw);
+      var normName = normPerson(name);
+
+      var savedHit = isSavedLedger ? row : (((medKey && targetLookup.byMed[medKey]) || targetLookup.byName[normName]) || null);
+      var prevRef = (medRaw && AppStore.state.prevRefMap.byMedNo[medRaw]) || (medKey && AppStore.state.prevRefMap.byMedNo[medKey]) || AppStore.state.prevRefMap.byNormName[normName] || null;
+
+      var clinicMeta = AppStore.getClinicMeta(row['主務拠点'] || (savedHit && savedHit['主務拠点']) || (prevRef && prevRef.prevMainClinic) || '');
+      var mainClinic = clinicMeta.base || String(row['主務拠点'] || '');
+      var gradYear = Number(row['医師免許取得年']) || (savedHit && Number(savedHit['医師免許取得年'])) || (prevRef && Number(prevRef.prevGradYear)) || '';
+      var birthDate = String(row['生年月日'] || (savedHit && savedHit['生年月日']) || (prevRef && prevRef.prevBirthDate) || '');
+      var hireDate = String(row['入職日'] || (savedHit && savedHit['入職日']) || '');
+      var isMgr = String(row['管理医師'] || (savedHit && savedHit['管理医師']) || '').indexOf('管理') !== -1;
+      var workHol = String(row['祝日勤務'] || (savedHit && savedHit['祝日勤務']) || '').indexOf('あり') !== -1;
+      var workNen = String(row['年末年始勤務'] || (savedHit && savedHit['年末年始勤務']) || '').indexOf('あり') !== -1;
+
+      var isNewHire = isNewHireInFiscalYear_(hireDate, calcFy);
+      var sheetBase = Number(row['基本時給']) || 0;
+      var savedBase = savedHit ? (Number(savedHit['基本時給']) || 0) : 0;
+      var savedAvg = savedHit ? (Number(savedHit['平均時給']) || 0) : 0;
+      var refPrevBase = (!isNewHire && prevRef) ? (Number(prevRef.prevBaseWage) || 0) : 0;
+      var prevBase = isNewHire ? 0 : ((calcFy > prevFy) ? (Number(row['前年度基本時給']) || refPrevBase || 0) : (Number(row['前年度基本時給']) || 0));
+      var evalRank = isSavedLedger ? String(row['人事評価'] || 'C').toUpperCase() : String((savedHit && savedHit['人事評価']) || 'C').toUpperCase();
+
+      var baseInfo = NenshuCalc.calcBaseWage({
+        fiscalYear: calcFy, gradYear: gradYear, hireYearMonth: hireDate,
+        evalRank: evalRank, prevBaseWage: prevBase, baseWageOverride: ''
+      });
+      var validSheetBase = (sheetBase >= 5000 && sheetBase !== savedAvg) ? sheetBase : 0;
+      var baseWage = (isSavedLedger ? sheetBase : 0) || baseInfo.baseWage || savedBase || validSheetBase || refPrevBase || 0;
+
+      var shinEval = NenshuCalc.checkShinryo({ fiscalYear: calcFy, startDate: hireDate || (calcFy + '-04-01'), birthDate: birthDate, isManager: isMgr });
+      var savedShinStr = String(row['診療報酬改定加算対象'] || (savedHit && savedHit['診療報酬改定加算対象']) || (!isNewHire && prevRef ? prevRef.prevShinryo : '') || '');
+      var shinTarget = shinEval.eligible && (savedShinStr.indexOf('対象外') === -1);
+
+      var shiftRaw = String(row['勤務備考（休憩あり）'] || row['勤務備考'] || (savedHit && savedHit['勤務備考']) || '').trim();
+      var slots = AppStore.parseShiftSlots(shiftRaw, mainClinic);
+      var calc = baseWage > 0
+        ? NenshuCalc.calculateAll({
+            fiscalYear: calcFy, baseWage: baseWage, shiftSlots: slots,
+            isManager: isMgr, workHoliday: workHol, workNenmatsu: workNen, shinryoTarget: shinTarget
+          })
+        : {
+            weekHours: (function () { var t = 0; slots.forEach(function (s) { t += NenshuCalc.calcSlotHours(s); }); return Math.round(t * 100) / 100; })(),
+            yearHours: 0, monthlyTotal: 0, monthlyKihon: 0, monthlyYaku: 0, monthlyKasan: 0, annualTeiji: 0, annualRiron: 0, avgHourly: 0
+          };
+
+      if (isSavedLedger && !slots.length && Number(row['確定提示年収']) > 0) {
+        calc.annualTeiji = Number(row['確定提示年収']);
+        calc.monthlyTotal = Number(row['月給総額']) || Math.round(calc.annualTeiji / 12);
+        calc.annualRiron = Number(row['確定理論年収']) || calc.annualTeiji;
+        calc.avgHourly = Number(row['平均時給']) || 0;
+        calc.weekHours = Number(row['週労働時間']) || 0;
+      }
+
+      var savedPdfUrl = savedHit ? String(savedHit['年収計算PDF'] || '').trim() : '';
+      var alreadyInTarget = Boolean(savedHit && Number(savedHit['確定提示年収']) > 0);
+
+      return {
+        rawRow: row, calcFy: calcFy, medNo: medRaw, name: name,
+        kana: String(row['フリガナ'] || (savedHit && savedHit['フリガナ']) || (prevRef && prevRef.prevKana) || ''),
+        birthDate: birthDate, mainClinic: mainClinic, area: clinicMeta.area,
+        isManager: isMgr, evalRank: evalRank, gradYear: gradYear, hireDate: hireDate,
+        prevBase: prevBase, baseWage: baseWage, baseInfo: baseInfo,
+        workHol: workHol, workNen: workNen, shinTarget: shinTarget,
+        shiftRaw: shiftRaw, calc: calc,
+        alreadyInTarget: alreadyInTarget,
+        savedPdfUrl: savedPdfUrl,
+        hasSavedPdf: /^https?:\/\//.test(savedPdfUrl)
+      };
+    });
+
+    return sortAreaMgrFulltime(mapped);
+  }
+
+  function applyEvalRank(target, newRank) {
+    if (!target) return;
+    target.evalRank = newRank;
+    var bi = NenshuCalc.calcBaseWage({
+      fiscalYear: target.calcFy, gradYear: target.gradYear, hireYearMonth: target.hireDate,
+      evalRank: newRank, prevBaseWage: target.prevBase
+    });
+    target.baseInfo = bi;
+    if (bi.baseWage) target.baseWage = bi.baseWage;
+    if (target.baseWage > 0) {
+      target.calc = NenshuCalc.calculateAll({
+        fiscalYear: target.calcFy, baseWage: target.baseWage,
+        shiftSlots: AppStore.parseShiftSlots(target.shiftRaw, target.mainClinic),
+        isManager: target.isManager, workHoliday: target.workHol, workNenmatsu: target.workNen, shinryoTarget: target.shinTarget
+      });
+    }
+  }
+
+  function buildRecordPayload(it, srcKey) {
+    return {
+      profile: {
+        medNo: it.medNo, jinjerNo: it.rawRow['jinjer番号'] || '', name: it.name,
+        kana: it.kana, specialty: it.rawRow['専門'] || '小児科',
+        birthDate: it.birthDate, gradYear: it.gradYear, hireDate: it.hireDate, mainClinic: it.mainClinic
+      },
+      calcInput: {
+        prevBaseWage: it.prevBase, evalRank: it.evalRank, baseWage: it.baseWage,
+        teisho: it.baseInfo.teisho, evalRaise: it.baseInfo.evalRaise,
+        isManager: it.isManager, workHoliday: it.workHol, workNenmatsu: it.workNen, shinryoTarget: it.shinTarget
+      },
+      calcResult: it.calc, shiftText: it.shiftRaw, shiftBreakText: it.shiftRaw,
+      sourceTab: it.rawRow['_sourceSheet'] || srcKey,
+      changeReason: srcKey === 'migration' ? '移行シート一括転記' : '医師情報一括計算',
+      startDate: it.hireDate || (it.calcFy + '/04/01'),
+      status: it.calcFy + '年度年収計算済'
+    };
+  }
+
+  return { normPerson: normPerson, computeItems: computeItems, applyEvalRank: applyEvalRank, buildRecordPayload: buildRecordPayload };
+})();
+</script>

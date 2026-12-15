@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap">
   <?!= include('css_theme'); ?>
   <?!= include('css_components'); ?>
+  <?!= include('css_mail'); ?>
   <script>
     window.addEventListener('error', function(e) {
       var b = document.getElementById('globalJsErrBar');
@@ -58,6 +59,7 @@
         <button type="button" class="mode-tab is-active" data-mode="new" role="tab" aria-selected="true">新規・常勤転換</button>
         <button type="button" class="mode-tab" data-mode="exist" role="tab" aria-selected="false">🔒 既存常勤</button>
         <button type="button" class="mode-tab" data-mode="bulk" role="tab" aria-selected="false">🔒 一括計算</button>
+        <button type="button" class="mode-tab" data-mode="mail" role="tab" aria-selected="false">🔒 契約メール・返信</button>
       </nav>
 
       <div class="topbar-right" style="display:flex;align-items:center;gap:8px;">
@@ -98,6 +100,9 @@
 
       <!-- ③ 一括計算 -->
       <section id="view-bulk" class="mode-view"></section>
+
+      <!-- ④ 契約提示メール作成・ファクトチェック・返信管理 -->
+      <section id="view-mail" class="mode-view"></section>
     </main>
   </div>
 

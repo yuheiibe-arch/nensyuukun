@@ -1,0 +1,126 @@
+<script>
+/**
+ * ============================================================================
+ * js_mode_bulk_actions.html : ③ 一括計算モード 順次PDF保存（途中再開保険）・一気通貫完了
+ * 設計鉄則                  : 1ファイル250行以内（300行上限厳守）
+ * ============================================================================
+ */
+var ModeBulkActions = (function () {
+  var pdfBatchCancelFlag_ = false;
+
+  function getFiltered(st) {
+    var clinic = document.getElementById('bulkClinicFilter').value || '';
+    var mgr = document.getElementById('bulkMgrFilter').value || '';
+    var q = String(document.getElementById('bulkSearchInput').value || '').trim().toLowerCase();
+    return st.computedItems.filter(function (it) {
+      if (st.area !== 'ALL' && it.area !== st.area) return false;
+      if (clinic && it.mainClinic !== clinic) return false;
+      if (mgr === 'yes' && !it.isManager) return false;
+      if (mgr === 'no' && it.isManager) return false;
+      if (q && (it.name + ' ' + it.medNo + ' ' + it.mainClinic).toLowerCase().indexOf(q) === -1) return false;
+      return true;
+    });
+  }
+
+  function jumpToMailTab() {
+    var mailTabBtn = document.querySelector('[data-mode="mail"]');
+    if (!mailTabBtn) {
+      document.querySelectorAll('button, a').forEach(function (el) {
+        if (!mailTabBtn && String(el.textContent || '').indexOf('契約メール') !== -1) mailTabBtn = el;
+      });
+    }
+    if (mailTabBtn) mailTabBtn.click();
+    setTimeout(function () {
+      var reloadBtn = document.getElementById('btnMailReload');
+      if (reloadBtn) reloadBtn.click();
+    }, 150);
+  }
+
+  function paintFiltered(st, h) {
+    var filtered = getFiltered(st);
+    ModeBulkView.renderSummary(filtered);
+    var srcKey = h.getSourceKey(), fy = h.getTargetFy();
+
+    var unsavedCnt = 0, pdfDoneCnt = 0;
+    st.computedItems.forEach(function (it) {
+      if (!it.alreadyInTarget) unsavedCnt++;
+      if (it.hasSavedPdf) pdfDoneCnt++;
+    });
+    ModeBulkView.renderNextStepBanner({
+      fy: fy,
+      total: st.computedItems.length,
+      unsaved: unsavedCnt,
+      pdfDone: pdfDoneCnt,
+      missingPdf: Math.max(0, st.computedItems.length - pdfDoneCnt),
+      unconfirmed: srcKey === 'migration' ? (st.skippedUnconfirmed || 0) : 0
+    }, {
+      onSaveAndPdfAll: function () { saveAndExportAllWorkflow(st, h); },
+      onRunPdfQueue: function (onlyMissing) { exportBulkPdfSequential(st, h, onlyMissing); },
+      onGoToMail: jumpToMailTab
+    });
+
+    var onEval = function (idx, rk) {
+      ModeBulkData.applyEvalRank(filtered[idx], rk);
+      paintFiltered(st, h);
+    };
+
+    var onPdf = function (idx, btnEl) {
+      var target = filtered[idx];
+      if (!target) return;
+      btnEl.disabled = true; btnEl.textContent = '⏳';
+      AppStore.runGas('saveSingleContractRecord', target.calcFy, ModeBulkData.buildRecordPayload(target, srcKey)).then(function (sr) {
+        return AppStore.runGas('exportPdfBySheetRow', target.calcFy, sr.rowIndex, { saveToDrive: AppStore.shouldSavePdfToDrive() });
+      }).then(function (pr) {
+        if (pr.folderUrl) { var fl = document.getElementById('bulkFolderQuickLink'); fl.href = pr.folderUrl; fl.style.display = 'inline-flex'; }
+        AppStore.openPdfPreview(pr);
+        return AppStore.refreshAllData();
+      }).then(function () {
+        loadSource(st, h, false);
+      }).catch(function (e) { AppStore.showToast('エラー: ' + (e.message || e)); })
+      .finally(function () { btnEl.disabled = false; btnEl.textContent = '🔍 PDF'; });
+    };
+
+    ModeBulkView.renderRows(filtered, onEval, onPdf, function (idx) {
+      st.indSelectedIdx = idx; st.layoutMode = 'individual'; h.syncLayoutUI(); paintFiltered(st, h);
+    });
+    if (st.layoutMode === 'individual') {
+      ModeBulkView.renderIndividualView(filtered, st.indSelectedIdx, function (i) { st.indSelectedIdx = i; paintFiltered(st, h); }, onEval, onPdf);
+    }
+  }
+
+  function loadSource(st, h, forceReload) {
+    var srcKey = h.getSourceKey(), targetFy = h.getTargetFy();
+    var prevFy = AppStore.state.prevFiscalYear || (AppStore.getActiveFiscalYear() - 1);
+    var badge = document.getElementById('bulkSourceMetaBadge');
+
+    if (srcKey === 'saved_target' || srcKey === 'saved_prev') {
+      var isPrev = srcKey === 'saved_prev';
+      st.skippedUnconfirmed = 0;
+      if (badge) badge.textContent = '参照: ' + (isPrev ? prevFy : AppStore.getActiveFiscalYear()) + '年度 台帳';
+      st.computedItems = ModeBulkData.computeItems(isPrev ? AppStore.state.contracts2026 : AppStore.state.contracts2027, isPrev ? prevFy : targetFy, true);
+      st.indSelectedIdx = 0; paintFiltered(st, h); return;
+    }
+
+    var ck = srcKey + '_' + targetFy;
+    if (!forceReload && st.extCache[ck]) {
+      var cached = st.extCache[ck];
+      st.skippedUnconfirmed = Number(cached.skippedUnconfirmed) || 0;
+      if (badge) badge.textContent = '参照: ' + cached.sheetName;
+      st.computedItems = ModeBulkData.computeItems(cached.records, targetFy, false);
+      st.indSelectedIdx = 0; paintFiltered(st, h); return;
+    }
+
+    AppStore.runGas('loadExternalBulkSource', srcKey, targetFy).then(function (res) {
+      if (!res || !res.ok) {
+        AppStore.showToast((res && res.message) || '読込失敗');
+        st.computedItems = []; paintFiltered(st, h); return;
+      }
+      st.extCache[ck] = res;
+      st.skippedUnconfirmed = Number(res.skippedUnconfirmed) || 0;
+      if (badge) badge.textContent = '参照: ' + res.sheetName + '（確定 ' + res.records.length + '名）';
+      st.computedItems = ModeBulkData.computeItems(res.records, targetFy, false);
+      st.indSelectedIdx = 0; paintFiltered(st, h);
+    }).catch(function (e) { AppStore.showToast('読込エラー: ' + (e.message || e)); });
+  }
+
+  function saveBulkCore

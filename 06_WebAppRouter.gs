@@ -2,7 +2,7 @@
  * ============================================================================
  * 06_WebAppRouter.gs : Webアプリ配信（一括JS結合・ファビコン・権限連動配信）
  * 対象システム       : 年収くん（常勤医師 年収計算・契約管理システム）
- * 設計鉄則           : 1ファイル175行以内 / ネストinclude廃止による確実なJS展開
+ * 設計鉄則           : 1ファイル200行以内 / ネストinclude廃止による確実なJS展開
  * ============================================================================
  */
 
@@ -26,8 +26,15 @@ const FRONTEND_JS_MODULES_ = [
   'js_mode_exist_events',
   'js_mode_exist_main',
   'js_mode_bulk_view',
+  'js_mode_bulk_data',
+  'js_mode_bulk_actions',
   'js_mode_bulk_main',
-  'js_bulk_sorter'
+  'js_bulk_sorter',
+  'js_mode_mail_check',
+  'js_mode_mail_view',
+  'js_mode_mail_render',
+  'js_mode_mail_actions',
+  'js_mode_mail_main'
 ];
 
 function doGet(e) {
@@ -44,7 +51,6 @@ function doGet(e) {
   return out;
 }
 
-/** 単一HTML/CSS/JSパーツの読み込み */
 function include(filename) {
   let raw = HtmlService.createHtmlOutputFromFile(filename).getContent().trim();
   if (filename.indexOf('js_') === 0) {
@@ -58,7 +64,6 @@ function include(filename) {
   return raw;
 }
 
-/** 全フロントエンドJSモジュールを依存順にサーバー側で直接結合して出力（ネスト評価漏れ防止） */
 function includeAllScripts() {
   const chunks = [];
   FRONTEND_JS_MODULES_.forEach(function(name) {

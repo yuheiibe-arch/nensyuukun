@@ -1,8 +1,8 @@
 /**
  * ============================================================================
- * 05_ContractRepo.gs : 年度別契約シート・既存保護末尾転記・労務連携ステータス対応
+ * 05_ContractRepo.gs : 年度別契約シート読込・単票保存（一括処理は05Bへ分離）
  * 対象システム       : 年収くん（常勤医師 年収計算・契約管理システム）
- * 設計鉄則           : 1ファイル255行以内 / 次年度入職予定者の上書き防止対応
+ * 設計鉄則           : 1ファイル185行以内（300行上限厳守）
  * ============================================================================
  */
 
@@ -109,7 +109,10 @@ function saveSingleContractRecord(fiscalYear, payload) {
     return { ok: true, skipped: true, rowIndex: existingRows[matchedIdx].rowIndex };
   }
 
+  const prevPdfUrl = matchedIdx >= 0 ? (existingRows[matchedIdx]['年収計算PDF'] || '') : '';
+  const defaultStatus = prevPdfUrl ? `${fy}年度年収計算・PDF保存済` : `${fy}年度年収計算済`;
   const nextVersion = matchedIdx >= 0 ? (Number(String(existingRows[matchedIdx]['参照元タブ名'] || '').replace(/\D/g, '')) || 1) + 1 : 1;
+
   const rowValues = buildYearRowArray_({
     medNo: medNo, jinjerNo: String(prof.jinjerNo || '').trim(), name: name,
     kana: String(prof.kana || '').trim(), specialty: String(prof.specialty || '').trim(),
@@ -133,9 +136,8 @@ function saveSingleContractRecord(fiscalYear, payload) {
     yearHours: res.yearHours !== undefined ? res.yearHours : '',
     diffPrev: diffPrev, startDate: startDate,
     sourceTab: p.sourceTab || `v${nextVersion}`,
-    status: p.status || '保存済',
-    pdfUrl: matchedIdx >= 0 ? (existingRows[matchedIdx]['年収計算PDF'] || '') : '',
-    updatedAt: nowStr
+    status: p.status || defaultStatus,
+    pdfUrl: prevPdfUrl, updatedAt: nowStr
   });
 
   const targetRowNum = matchedIdx >= 0 ? existingRows[matchedIdx].rowIndex : (sh.getLastRow() + 1);
@@ -146,7 +148,7 @@ function saveSingleContractRecord(fiscalYear, payload) {
   }
   formatYearSheetStandard(sh);
 
-  appendHistoryLogEntry_(ss, fy, {
+  appendBulkHistoryLogs_(ss, fy, [{
     medNo: medNo, name: name, version: nextVersion,
     reason: p.changeReason || '契約更新・試算保存',
     startDate: startDate, baseWage: inp.baseWage || '',
@@ -154,90 +156,9 @@ function saveSingleContractRecord(fiscalYear, payload) {
     monthlyTotal: res.monthlyTotal || 0, avgHourly: res.avgHourly || 0,
     inputJson: JSON.stringify({ profile: prof, calcInput: inp, shiftText: p.shiftText || '' }),
     resultJson: JSON.stringify(res), actor: actor, createdAt: nowStr
-  });
+  }]);
 
   return { ok: true, skipped: false, rowIndex: targetRowNum, version: nextVersion, updatedAt: nowStr };
-}
-
-function saveBulkContractRecords(fiscalYear, records, opts) {
-  const fy = Number(fiscalYear) || 2027;
-  const list = Array.isArray(records) ? records : [];
-  const onlyAppendNew = !!(opts && opts.onlyAppendNew);
-
-  if (!onlyAppendNew) {
-    let savedCount = 0;
-    list.forEach(item => { saveSingleContractRecord(fy, item); savedCount++; });
-    return { ok: true, savedCount: savedCount, skippedCount: 0 };
-  }
-
-  const ss = getHomeSpreadsheet();
-  const sh = ss.getSheetByName(`${fy}年度`);
-  if (!sh) throw new Error(`シート「${fy}年度」が見つかりません。`);
-
-  const existing = loadYearContracts(fy);
-  const existMeds = {}, existNames = {};
-  existing.forEach(r => {
-    const m = String(r['医籍番号'] || '').trim(), n = normalizeRepoName_(r['医師名']);
-    if (m) existMeds[m] = true;
-    if (n) existNames[n] = true;
-  });
-
-  const prevRef = getPreviousYearReferenceMap(fy);
-  const nowStr = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm');
-  const actor = Session.getActiveUser().getEmail() || 'system';
-  const appendRows = [];
-  let skippedCount = 0;
-
-  list.forEach(p => {
-    const prof = p.profile || {}, inp = p.calcInput || {}, res = p.calcResult || {};
-    const name = String(prof.name || '').trim();
-    if (!name) return;
-    const medNo = String(prof.medNo || '').trim(), normName = normalizeRepoName_(name);
-
-    if ((medNo && existMeds[medNo]) || existNames[normName]) { skippedCount++; return; }
-    if (medNo) existMeds[medNo] = true;
-    existNames[normName] = true;
-
-    const prevInfo = (medNo && prevRef.byMedNo[medNo]) || prevRef.byNormName[normName] || null;
-    const prevBaseWage = Number(inp.prevBaseWage) || (prevInfo ? prevInfo.prevBaseWage : 0) || '';
-    const diffPrev = (prevInfo && prevInfo.prevAnnualTeiji > 0 && res.annualTeiji > 0)
-      ? (Number(res.annualTeiji) - Number(prevInfo.prevAnnualTeiji)) : '';
-    const startDate = p.startDate || `${fy}/04/01`;
-
-    appendRows.push(buildYearRowArray_({
-      medNo: medNo, jinjerNo: String(prof.jinjerNo || '').trim(), name: name,
-      kana: String(prof.kana || '').trim(), specialty: String(prof.specialty || '').trim(),
-      birthDate: String(prof.birthDate || '').trim(), gradYear: prof.gradYear || '',
-      hireDate: String(prof.hireDate || '').trim(), mainClinic: String(prof.mainClinic || '').trim(),
-      isManager: !!inp.isManager, workHoliday: !!inp.workHoliday, workNenmatsu: !!inp.workNenmatsu,
-      weekHours: res.weekHours ?? '', shiftText: String(p.shiftText || '').trim(),
-      shiftBreakText: String(p.shiftBreakText || p.shiftText || '').trim(),
-      prevBaseWage: prevBaseWage, evalRank: String(inp.evalRank || '').trim(),
-      teisho: inp.teisho ?? '', evalRaise: inp.evalRaise ?? '',
-      baseWage: inp.baseWage || '', shinryoTarget: !!inp.shinryoTarget,
-      annualTeiji: res.annualTeiji ?? '', monthlyTotal: res.monthlyTotal ?? '',
-      monthlyKihon: res.monthlyKihon ?? '', monthlyUchi: res.monthlyUchi ?? '',
-      monthlyYaku: res.monthlyYaku ?? '', monthlyKasan: res.monthlyKasan ?? '',
-      annualRiron: res.annualRiron ?? '', avgHourly: res.avgHourly ?? '',
-      yearHours: res.yearHours ?? '', diffPrev: diffPrev, startDate: startDate,
-      sourceTab: p.sourceTab || '移行シート一括', status: p.status || '次年度一括転記済',
-      pdfUrl: '', updatedAt: nowStr
-    }));
-
-    appendHistoryLogEntry_(ss, fy, {
-      medNo: medNo, name: name, version: 1, reason: p.changeReason || '移行シート一括転記',
-      startDate: startDate, baseWage: inp.baseWage || '', weekHours: res.weekHours || 0,
-      annualTeiji: res.annualTeiji || 0, monthlyTotal: res.monthlyTotal || 0, avgHourly: res.avgHourly || 0,
-      inputJson: JSON.stringify({ profile: prof, calcInput: inp }), resultJson: JSON.stringify(res),
-      actor: actor, createdAt: nowStr
-    });
-  });
-
-  if (appendRows.length > 0) {
-    sh.getRange(sh.getLastRow() + 1, 1, appendRows.length, YEAR_SHEET_HEADERS.length).setValues(appendRows);
-    formatYearSheetStandard(sh);
-  }
-  return { ok: true, savedCount: appendRows.length, skippedCount: skippedCount };
 }
 
 function buildYearRowArray_(d) {
@@ -253,34 +174,6 @@ function buildYearRowArray_(d) {
     d.yearHours, d.diffPrev,
     d.startDate, d.sourceTab, d.status, d.pdfUrl, d.updatedAt
   ];
-}
-
-function appendHistoryLogEntry_(ss, fy, h) {
-  const sh = ss.getSheetByName(APP_CONST.SHEETS.HISTORY);
-  if (!sh) return;
-  const lastR = sh.getLastRow();
-  if (lastR >= 2) {
-    const vals = sh.getRange(2, 1, lastR - 1, 18).getValues();
-    let changed = false;
-    for (let i = 0; i < vals.length; i++) {
-      const sameFy = Number(vals[i][1]) === fy;
-      const sameDoc = (h.medNo && String(vals[i][2]).trim() === h.medNo) ||
-                      normalizeRepoName_(vals[i][3]) === normalizeRepoName_(h.name);
-      if (sameFy && sameDoc && vals[i][5] === true) {
-        vals[i][5] = false;
-        if (!vals[i][8]) vals[i][8] = h.startDate;
-        changed = true;
-      }
-    }
-    if (changed) sh.getRange(2, 1, vals.length, 18).setValues(vals);
-  }
-  sh.appendRow([
-    `HIST_${fy}_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-    fy, h.medNo, h.name, h.version, true, h.reason,
-    h.startDate, '', h.baseWage, h.weekHours, h.annualTeiji, h.monthlyTotal,
-    h.avgHourly, h.inputJson, h.resultJson, h.actor, h.createdAt
-  ]);
-  applyStandardLeftFormat(sh);
 }
 
 function normalizeRepoName_(raw) {
