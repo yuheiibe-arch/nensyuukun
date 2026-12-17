@@ -1,88 +1,87 @@
 <script>
 /**
  * ============================================================================
- * js_mode_mail_check.html : 契約提示メール 自動ファクトチェック監査エンジン
- * 監査項目                : ①医籍×宛先照合 ②未置換タグ・時給エラーゼロ
- *                           ③社外非開示指標の混入遮断 ④台帳金額・拠点の完全一致
- * 設計鉄則                : 1ファイル130行以内
+ * js_mode_mail_check.html : ④ 契約メール ファクトチェック（金額非掲載＆フォーム誘導対応）
+ * 設計鉄則                : 1ファイル125行以内（300行上限厳守）
  * ============================================================================
  */
 var MailFactChecker = (function () {
-  var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  var UNREPLACED_RE = /(\$\{[^}]+\}|\{(?:年度|期|氏名|担当者名|採用ブロック|見送りブロック)\}|※エラー|時給が見つかりません|【未計算)/;
-  var SECRET_LEAK_RE = /(理論年収|内加算手当|平均時給|労務単価)/;
+  var FORBIDDEN_PATTERNS = [
+    { re: /理論年収/, label: '理論年収' },
+    { re: /内加算手当/, label: '内加算手当' },
+    { re: /平均時給/, label: '平均時給' },
+    { re: /労務単価/, label: '労務単価' },
+    { re: /[0-9]{1,3}(?:,[0-9]{3})+\s*円/, label: '本文への金額直接記載（フォーム内のみ表示ルール）' }
+  ];
+
+  function normNoSpace_(s) {
+    return String(s || '').replace(/[\s ]+/g, '');
+  }
 
   function evaluatePackage(pkg) {
-    if (!pkg) return { allPassed: false, checks: [] };
+    var body = String(pkg.body || '');
+    var subj = String(pkg.subject || '');
+    var to = String(pkg.to || '').trim();
     var ef = pkg.expectedFacts || {};
-    var toStr = String(pkg.to || '').trim();
-    var subj = String(pkg.subject || '').trim();
-    var body = String(pkg.body || '').trim();
-    var combined = subj + '\n' + body;
     var checks = [];
 
-    // 1. 医籍登録番号 × 医師マスタ宛先アドレス照合
-    var hasLic = Boolean(pkg.medNo);
-    var validMail = EMAIL_RE.test(toStr);
+    // 1. 医籍番号・宛先メールアドレス照合
+    var emailOk = Boolean(to && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to) && ef.medNo);
     checks.push({
       key: 'address',
       label: '医籍番号・宛先メール照合',
-      passed: hasLic && validMail,
-      detail: (hasLic && validMail)
-        ? ('医籍 ' + pkg.medNo + ' → ' + toStr)
-        : (!hasLic ? '医籍番号が未登録です' : '医師マスタに有効なメールアドレスがありません')
+      passed: emailOk,
+      detail: emailOk
+        ? ('医籍 ' + ef.medNo + ' → ' + to)
+        : (!ef.medNo ? '医籍登録番号が特定できません' : '医師マスタに有効なメールアドレスがありません')
     });
 
-    // 2. 医師氏名の一致 ＆ 未置換タグ・計算エラー文言の残存チェック
-    var cleanDocName = String(pkg.name || '').replace(/\s+/g, '');
-    var cleanBody = body.replace(/\s+/g, '');
-    var hasNameInBody = cleanDocName ? cleanBody.indexOf(cleanDocName) !== -1 : false;
-    var hasUnreplaced = UNREPLACED_RE.test(combined);
+    // 2. 宛名一致・未置換タグ＆件名異常検査
+    var cleanDocName = normNoSpace_(pkg.name);
+    var hasDocName = cleanDocName && normNoSpace_(body).indexOf(cleanDocName) !== -1;
+    var hasUnreplaced = /\$\{[^}]+\}|\{[氏名年度担当者名期]+\}/.test(body + ' ' + subj);
+    var hasSubjError = subj.length === 0 || subj.length > 180 || /\r|\n/.test(subj);
+    var hasRateErr = /※エラー|時給未設定|【未計算/.test(body);
+    var tagOk = Boolean(hasDocName && !hasUnreplaced && !hasSubjError && !hasRateErr);
     checks.push({
-      key: 'syntax',
-      label: '宛名一致・未置換タグ検査',
-      passed: hasNameInBody && !hasUnreplaced && subj.length >= 5,
-      detail: !hasNameInBody
-        ? '本文に医師氏名が含まれていません'
-        : (hasUnreplaced ? '未置換タグまたは時給・未計算エラーが残っています' : '宛名一致・タグ異常なし')
+      key: 'recipient_tag',
+      label: '宛名一致・件名・未置換タグ検査',
+      passed: tagOk,
+      detail: tagOk
+        ? ('本文宛名「' + pkg.name + ' 先生」一致 ／ 件名・タグ正常')
+        : (hasSubjError ? '件名が長すぎるか改行が含まれています' : (!hasDocName ? '本文に医師氏名が含まれていません' : '未置換タグまたはエラー表記があります'))
     });
 
-    // 3. 社内管理専用（外部非開示）指標の混入ブロック
-    var secretHit = combined.match(SECRET_LEAK_RE);
+    // 3. 本文の金額非掲載・社外非開示指標の混入防止
+    var leaked = [];
+    FORBIDDEN_PATTERNS.forEach(function (fp) {
+      if (fp.re.test(body) || fp.re.test(subj)) leaked.push(fp.label);
+    });
+    var secretOk = leaked.length === 0;
     checks.push({
       key: 'confidential',
-      label: '社外非開示指標の混入防止',
-      passed: !secretHit,
-      detail: secretHit
-        ? ('社内限り指標「' + secretHit[1] + '」が混入しています')
-        : '非開示指標（理論年収・内加算手当・平均時給）混入なし'
+      label: 'メール本文の金額非掲載・非開示保護',
+      passed: secretOk,
+      detail: secretOk
+        ? 'メール本文に金額記載なし（公式フォーム内でのみ安全に表示）'
+        : ('本文に金額または非開示語句が含まれています: ' + leaked.join(', '))
     });
 
-    // 4. 台帳金額・シフト拠点の完全一致検証
-    var missingItems = [];
-    if (!ef.ledgerMatched) {
-      missingItems.push(ef.isJokin ? '年収くん台帳へ未転記（先に一括計算で保存してください）' : '時給マスタ未一致のシフトがあります');
-    }
-    var figs = ef.figures || {};
-    Object.keys(figs).forEach(function (k) {
-      if (figs[k] && body.indexOf(figs[k]) === -1) {
-        missingItems.push(k + '(' + figs[k] + ')が本文と不一致');
-      }
+    // 4. シフト拠点一致 ＆ 確認フォームURL生成チェック
+    var missingClinics = [];
+    (ef.clinics || []).forEach(function (c) {
+      if (c && body.indexOf(c) === -1) missingClinics.push(c);
     });
-    (ef.clinics || []).forEach(function (cName) {
-      var baseOnly = String(cName || '').replace(/(小児科|内科)$/, '');
-      if (baseOnly && body.indexOf(baseOnly) === -1) {
-        missingItems.push('拠点「' + cName + '」が本文から欠落');
-      }
-    });
-
+    var hasConfirmGuide = Boolean(pkg.confirmCode && (body.indexOf(pkg.confirmCode) !== -1 || /確認・承諾ボタン|http/.test(body)));
+    var ledgerOk = Boolean(ef.ledgerMatched && missingClinics.length === 0 && hasConfirmGuide);
+    var okMsg = (ef.formSummaryLabel ? ef.formSummaryLabel + ' ／ ' : '') + 'シフト拠点・確認フォーム誘導OK';
     checks.push({
-      key: 'ledger',
-      label: ef.isJokin ? '台帳金額・シフト完全一致' : 'シフト拠点・日給明細整合',
-      passed: missingItems.length === 0,
-      detail: missingItems.length === 0
-        ? (ef.isJokin ? '確定年収・月給・基本給・シフト拠点すべて一致' : '全シフト拠点・日給内訳の整合OK')
-        : missingItems.join(' ／ ')
+      key: 'fact_match',
+      label: 'シフト一致・確認フォーム格納検査',
+      passed: ledgerOk,
+      detail: !ef.ledgerMatched
+        ? (ef.isJokin ? '年収くん台帳へ未転記' : '非常勤時給表との照合エラーがあります')
+        : (!hasConfirmGuide ? '本文に確認フォーム案内ブロックがありません' : (ledgerOk ? okMsg : ('本文から拠点欠落: ' + missingClinics.join('・'))))
     });
 
     var allPassed = checks.every(function (c) { return c.passed; });

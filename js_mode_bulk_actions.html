@@ -1,12 +1,20 @@
 <script>
 /**
  * ============================================================================
- * js_mode_bulk_actions.html : ③ 一括計算モード 順次PDF保存（途中再開保険）・一気通貫完了
- * 設計鉄則                  : 1ファイル250行以内（300行上限厳守）
+ * js_mode_bulk_actions.html : ③ 一括計算 順次PDFドライブ保存・途中再開エンジン
+ * 設計鉄則                  : 1ファイル255行以内（300行上限厳守）
  * ============================================================================
  */
 var ModeBulkActions = (function () {
-  var pdfBatchCancelFlag_ = false;
+  function jumpToMailTab() {
+    var tabBtn = document.querySelector('[data-mode="mail"], [data-tab="mail"], #tab-mail, #nav-mail');
+    if (tabBtn) tabBtn.click();
+    else if (typeof AppStore.setMode === 'function') AppStore.setMode('mail');
+    setTimeout(function () {
+      var rBtn = document.getElementById('btnMailReload');
+      if (rBtn) rBtn.click();
+    }, 180);
+  }
 
   function getFiltered(st) {
     var clinic = document.getElementById('bulkClinicFilter').value || '';
@@ -22,42 +30,33 @@ var ModeBulkActions = (function () {
     });
   }
 
-  function jumpToMailTab() {
-    var mailTabBtn = document.querySelector('[data-mode="mail"]');
-    if (!mailTabBtn) {
-      document.querySelectorAll('button, a').forEach(function (el) {
-        if (!mailTabBtn && String(el.textContent || '').indexOf('契約メール') !== -1) mailTabBtn = el;
-      });
-    }
-    if (mailTabBtn) mailTabBtn.click();
-    setTimeout(function () {
-      var reloadBtn = document.getElementById('btnMailReload');
-      if (reloadBtn) reloadBtn.click();
-    }, 150);
+  function computeBannerStats_(st, fy) {
+    var all = st.computedItems || [];
+    var unsaved = 0, missingPdf = 0;
+    all.forEach(function (it) {
+      if (!it.isLedgerSaved) unsaved++;
+      if (!it.isPdfSaved) missingPdf++;
+    });
+    return {
+      fy: fy,
+      total: all.length,
+      unsaved: unsaved,
+      missingPdf: missingPdf,
+      skippedUnconfirmed: st.skippedUnconfirmed || 0
+    };
   }
 
   function paintFiltered(st, h) {
     var filtered = getFiltered(st);
-    ModeBulkView.renderSummary(filtered);
-    var srcKey = h.getSourceKey(), fy = h.getTargetFy();
+    var fy = h.getTargetFy();
+    var srcKey = h.getSourceKey();
 
-    var unsavedCnt = 0, pdfDoneCnt = 0;
-    st.computedItems.forEach(function (it) {
-      if (!it.alreadyInTarget) unsavedCnt++;
-      if (it.hasSavedPdf) pdfDoneCnt++;
-    });
-    ModeBulkView.renderNextStepBanner({
-      fy: fy,
-      total: st.computedItems.length,
-      unsaved: unsavedCnt,
-      pdfDone: pdfDoneCnt,
-      missingPdf: Math.max(0, st.computedItems.length - pdfDoneCnt),
-      unconfirmed: srcKey === 'migration' ? (st.skippedUnconfirmed || 0) : 0
-    }, {
-      onSaveAndPdfAll: function () { saveAndExportAllWorkflow(st, h); },
-      onRunPdfQueue: function (onlyMissing) { exportBulkPdfSequential(st, h, onlyMissing); },
-      onGoToMail: jumpToMailTab
-    });
+    ModeBulkView.renderSummary(filtered);
+    ModeBulkView.renderNextStepBanner(
+      computeBannerStats_(st, fy),
+      function () { runFullPipeline(st, h, { forceAllPdf: false }); },
+      jumpToMailTab
+    );
 
     var onEval = function (idx, rk) {
       ModeBulkData.applyEvalRank(filtered[idx], rk);
@@ -67,24 +66,31 @@ var ModeBulkActions = (function () {
     var onPdf = function (idx, btnEl) {
       var target = filtered[idx];
       if (!target) return;
-      btnEl.disabled = true; btnEl.textContent = '⏳';
+      btnEl.disabled = true; btnEl.textContent = '⏳ 保存中...';
       AppStore.runGas('saveSingleContractRecord', target.calcFy, ModeBulkData.buildRecordPayload(target, srcKey)).then(function (sr) {
-        return AppStore.runGas('exportPdfBySheetRow', target.calcFy, sr.rowIndex, { saveToDrive: AppStore.shouldSavePdfToDrive() });
+        return AppStore.runGas('exportPdfBySheetRow', target.calcFy, sr.rowIndex, { saveToDrive: true });
       }).then(function (pr) {
-        if (pr.folderUrl) { var fl = document.getElementById('bulkFolderQuickLink'); fl.href = pr.folderUrl; fl.style.display = 'inline-flex'; }
-        AppStore.openPdfPreview(pr);
+        if (pr.folderUrl) {
+          var fl = document.getElementById('bulkFolderQuickLink');
+          fl.href = pr.folderUrl; fl.style.display = 'inline-flex';
+        }
+        AppStore.showToast(target.name + ' 先生の台帳＆PDFドライブ保存が完了しました');
         return AppStore.refreshAllData();
       }).then(function () {
         loadSource(st, h, false);
-      }).catch(function (e) { AppStore.showToast('エラー: ' + (e.message || e)); })
-      .finally(function () { btnEl.disabled = false; btnEl.textContent = '🔍 PDF'; });
+      }).catch(function (e) {
+        AppStore.showToast('エラー: ' + (e.message || e));
+        btnEl.disabled = false; btnEl.textContent = '📄 保存＆PDF';
+      });
     };
 
     ModeBulkView.renderRows(filtered, onEval, onPdf, function (idx) {
       st.indSelectedIdx = idx; st.layoutMode = 'individual'; h.syncLayoutUI(); paintFiltered(st, h);
     });
     if (st.layoutMode === 'individual') {
-      ModeBulkView.renderIndividualView(filtered, st.indSelectedIdx, function (i) { st.indSelectedIdx = i; paintFiltered(st, h); }, onEval, onPdf);
+      ModeBulkView.renderIndividualView(filtered, st.indSelectedIdx, function (i) {
+        st.indSelectedIdx = i; paintFiltered(st, h);
+      }, onEval, onPdf);
     }
   }
 
@@ -98,22 +104,25 @@ var ModeBulkActions = (function () {
       st.skippedUnconfirmed = 0;
       if (badge) badge.textContent = '参照: ' + (isPrev ? prevFy : AppStore.getActiveFiscalYear()) + '年度 台帳';
       st.computedItems = ModeBulkData.computeItems(isPrev ? AppStore.state.contracts2026 : AppStore.state.contracts2027, isPrev ? prevFy : targetFy, true);
-      st.indSelectedIdx = 0; paintFiltered(st, h); return;
+      st.indSelectedIdx = 0; paintFiltered(st, h);
+      return;
     }
 
     var ck = srcKey + '_' + targetFy;
     if (!forceReload && st.extCache[ck]) {
-      var cached = st.extCache[ck];
-      st.skippedUnconfirmed = Number(cached.skippedUnconfirmed) || 0;
-      if (badge) badge.textContent = '参照: ' + cached.sheetName;
-      st.computedItems = ModeBulkData.computeItems(cached.records, targetFy, false);
-      st.indSelectedIdx = 0; paintFiltered(st, h); return;
+      var cRes = st.extCache[ck];
+      st.skippedUnconfirmed = Number(cRes.skippedUnconfirmed) || 0;
+      if (badge) badge.textContent = '参照: ' + cRes.sheetName;
+      st.computedItems = ModeBulkData.computeItems(cRes.records, targetFy, false);
+      st.indSelectedIdx = 0; paintFiltered(st, h);
+      return;
     }
 
     AppStore.runGas('loadExternalBulkSource', srcKey, targetFy).then(function (res) {
       if (!res || !res.ok) {
         AppStore.showToast((res && res.message) || '読込失敗');
-        st.computedItems = []; paintFiltered(st, h); return;
+        st.computedItems = []; st.skippedUnconfirmed = 0; paintFiltered(st, h);
+        return;
       }
       st.extCache[ck] = res;
       st.skippedUnconfirmed = Number(res.skippedUnconfirmed) || 0;
@@ -123,4 +132,164 @@ var ModeBulkActions = (function () {
     }).catch(function (e) { AppStore.showToast('読込エラー: ' + (e.message || e)); });
   }
 
-  function saveBulkCore
+  /** 台帳保存のみ単体実行 */
+  function saveBulkOnly(st, h) {
+    var items = st.computedItems || [];
+    if (!items.length) return;
+    var fy = h.getTargetFy(), srcKey = h.getSourceKey();
+    var protect = !!document.getElementById('bulkProtectExistingChk').checked;
+    var btn = document.getElementById('btnBulkSave');
+    btn.disabled = true; btn.textContent = '⏳ 保存中...';
+
+    AppStore.runGas('saveBulkContractRecords', fy, items.map(function (it) {
+      return ModeBulkData.buildRecordPayload(it, srcKey);
+    }), { onlyAppendNew: protect }).then(function (r) {
+      AppStore.showToast(fy + '年度台帳へ ' + r.savedCount + ' 名を保存しました（ステータス：' + fy + '年度年収計算済）');
+      return AppStore.refreshAllData();
+    }).then(function () {
+      loadSource(st, h, false);
+    }).catch(function (e) {
+      AppStore.showToast('保存エラー: ' + (e.message || e));
+    }).finally(function () {
+      btn.disabled = false; btn.textContent = '台帳のみ保存';
+    });
+  }
+
+  /** 1名分のPDF作成（一時的なDrive通信エラー時は1.5秒待って1回自動リトライ） */
+  function exportOneRowWithRetry_(fy, rowIndex) {
+    return AppStore.runGas('exportPdfBySheetRow', fy, rowIndex, { saveToDrive: true }).catch(function () {
+      return new Promise(function (resolve) { setTimeout(resolve, 1500); }).then(function () {
+        return AppStore.runGas('exportPdfBySheetRow', fy, rowIndex, { saveToDrive: true });
+      });
+    });
+  }
+
+  /**
+   * 一気通貫パイプライン：
+   * Phase 1: 未保存分を高速バッチで台帳保存（「〇〇年度年収計算済」刻印）
+   * Phase 2: PDF未保存の医師を1名ずつ順次PDF生成＆ドライブ保存（6分タイムアウト完全回避＆途中再開対応）
+   */
+  function runFullPipeline(st, h, opts) {
+    var forceAllPdf = !!(opts && opts.forceAllPdf);
+    var items = st.computedItems || [];
+    if (!items.length) { AppStore.showToast('対象の医師データがありません'); return; }
+
+    var fy = h.getTargetFy(), srcKey = h.getSourceKey();
+    var protect = !!document.getElementById('bulkProtectExistingChk').checked;
+    st.cancelPipeline = false;
+
+    var modal = document.getElementById('bulkPipelineModal');
+    var titleEl = document.getElementById('bulkPipeTitle');
+    var phaseEl = document.getElementById('bulkPipePhaseText');
+    var barEl = document.getElementById('bulkPipeBarFill');
+    var docEl = document.getElementById('bulkPipeCurrentDoc');
+    var cntEl = document.getElementById('bulkPipeCountText');
+    var errBox = document.getElementById('bulkPipeErrorBox');
+    var btnPause = document.getElementById('btnPipePause');
+    var btnClose = document.getElementById('btnPipeClose');
+    var btnDrive = document.getElementById('btnPipeOpenDrive');
+    var btnGoMail = document.getElementById('btnPipeGoMail');
+
+    titleEl.textContent = fy + '年度 台帳保存 ＆ PDFドライブ一括保存';
+    phaseEl.textContent = 'STEP 1/2：' + fy + '年度シートへ計算結果を一括記録しています...';
+    barEl.style.width = '5%';
+    docEl.textContent = '台帳書き込み中...';
+    cntEl.textContent = '—';
+    errBox.style.display = 'none'; errBox.innerHTML = '';
+    btnPause.style.display = 'inline-flex'; btnPause.disabled = false; btnPause.textContent = '⏸ 一時中断する';
+    btnClose.style.display = 'none'; btnDrive.style.display = 'none'; btnGoMail.style.display = 'none';
+    modal.style.display = 'flex';
+
+    var needSave = !protect || items.some(function (it) { return !it.isLedgerSaved; });
+    var step1Promise = needSave
+      ? AppStore.runGas('saveBulkContractRecords', fy, items.map(function (it) { return ModeBulkData.buildRecordPayload(it, srcKey); }), { onlyAppendNew: protect })
+      : Promise.resolve({ ok: true, savedCount: 0 });
+
+    var lastFolderUrl = '';
+    var errors = [];
+
+    step1Promise.then(function () {
+      return AppStore.refreshAllData();
+    }).then(function () {
+      var lookup = ModeBulkData.buildTargetLookup(fy);
+      var queue = [];
+      items.forEach(function (it) {
+        var led = (it.medKey && lookup.byMed[it.medKey]) || lookup.byName[it.normName] || null;
+        if (!led || !led.rowIndex) return;
+        var hasPdf = String(led['年収計算PDF'] || '').trim().indexOf('http') === 0;
+        if (forceAllPdf || !hasPdf) {
+          queue.push({ name: it.name, rowIndex: Number(led.rowIndex) });
+        }
+      });
+
+      var totalQ = queue.length;
+      if (totalQ === 0) {
+        barEl.style.width = '100%';
+        phaseEl.textContent = '✅ 全員の台帳保存 ＆ PDFドライブ保存が完了しています！';
+        docEl.textContent = '未出力の医師はありません';
+        cntEl.textContent = items.length + ' / ' + items.length + ' 名完了';
+        return;
+      }
+
+      var doneCnt = 0;
+      cntEl.textContent = '0 / ' + totalQ + ' 名';
+
+      return queue.reduce(function (chain, task, idx) {
+        return chain.then(function () {
+          if (st.cancelPipeline) return;
+          phaseEl.textContent = 'STEP 2/2：PDFを作成してGoogleドライブへ保存中...';
+          docEl.textContent = '出力中：' + task.name + ' 先生';
+          barEl.style.width = Math.max(8, Math.round((idx / totalQ) * 100)) + '%';
+
+          return exportOneRowWithRetry_(fy, task.rowIndex).then(function (res) {
+            doneCnt++;
+            if (res && res.folderUrl) lastFolderUrl = res.folderUrl;
+            cntEl.textContent = doneCnt + ' / ' + totalQ + ' 名';
+            barEl.style.width = Math.round((doneCnt / totalQ) * 100) + '%';
+          }).catch(function (err) {
+            errors.push(task.name + ' 先生: ' + (err && err.message ? err.message : err));
+            errBox.style.display = 'block';
+            errBox.innerHTML = '<b>一部スキップ（後で再開ボタンから再実行可）：</b><br>' + errors.map(AppStore.escHtml).join('<br>');
+          });
+        });
+      }, Promise.resolve()).then(function () {
+        if (st.cancelPipeline) {
+          phaseEl.textContent = '⏸ 一時中断しました（完了した ' + doneCnt + ' 名分はドライブ＆台帳に保存済です）';
+          docEl.textContent = '次回「途中から再開」ボタンで残りからすぐ再開できます';
+        } else if (errors.length > 0) {
+          phaseEl.textContent = '⚠️ ' + doneCnt + ' 名完了（' + errors.length + ' 名エラー：再開ボタンで再試行できます）';
+          docEl.textContent = '完了分はすべて保存されています';
+        } else {
+          barEl.style.width = '100%';
+          phaseEl.textContent = '🎉 全 ' + doneCnt + ' 名の台帳保存 ＆ PDFドライブ保存が完了しました！';
+          docEl.textContent = 'ステータスに「' + fy + '年度計算・PDF保存済」を記録しました';
+        }
+      });
+    }).then(function () {
+      return AppStore.refreshAllData();
+    }).then(function () {
+      loadSource(st, h, false);
+    }).catch(function (e) {
+      phaseEl.textContent = 'エラーが発生しました: ' + (e.message || e);
+    }).finally(function () {
+      btnPause.style.display = 'none';
+      btnClose.style.display = 'inline-flex';
+      btnGoMail.style.display = 'inline-flex';
+      if (lastFolderUrl) {
+        btnDrive.href = lastFolderUrl; btnDrive.style.display = 'inline-flex';
+        var qLink = document.getElementById('bulkFolderQuickLink');
+        if (qLink) { qLink.href = lastFolderUrl; qLink.style.display = 'inline-flex'; }
+      }
+    });
+  }
+
+  return {
+    jumpToMailTab: jumpToMailTab,
+    getFiltered: getFiltered,
+    paintFiltered: paintFiltered,
+    loadSource: loadSource,
+    saveBulkOnly: saveBulkOnly,
+    runFullPipeline: runFullPipeline
+  };
+})();
+</script>

@@ -1,54 +1,92 @@
 <script>
 /**
  * ============================================================================
- * js_mode_bulk_view.html : ③ 一括計算モード（次ステップ誘導・進捗モーダル・状態表示）
- * 設計鉄則               : 1ファイル295行以内（300行上限厳守）
+ * js_mode_bulk_view.html : ③ 一括計算UI（次ステップ提案・進捗バッジ・再開モーダル）
+ * 設計鉄則               : 1ファイル280行以内（300行上限厳守）
  * ============================================================================
  */
 var ModeBulkView = (function () {
-  function isMigrationSeason_() { var m = new Date().getMonth() + 1; return (m === 12 || m === 1 || m === 2); }
-  function getDefaultPurpose() { return isMigrationSeason_() ? 'migration_calc' : 'ishi_joho_calc'; }
+  function isMigrationSeason_() {
+    var m = new Date().getMonth() + 1;
+    return (m === 12 || m === 1 || m === 2);
+  }
+
+  function getDefaultPurpose() {
+    return isMigrationSeason_() ? 'migration_calc' : 'ishi_joho_calc';
+  }
+
   function formatShortDept_(rawDept) {
     var s = String(rawDept || '').trim();
     if (!s) return '小児科';
-    var p = [];
-    if (s.indexOf('小児') !== -1) p.push('小児科');
-    if (s.indexOf('内科') !== -1) p.push('内科');
-    return p.length ? p.join('・') : s;
+    var parts = [];
+    if (s.indexOf('小児') !== -1) parts.push('小児科');
+    if (s.indexOf('内科') !== -1) parts.push('内科');
+    return parts.length ? parts.join('・') : s;
+  }
+
+  function buildWorkStatusBadge_(it) {
+    var fy = it.calcFy;
+    if (it.isPdfSaved) {
+      return '<span class="bulk-st-pill is-pdf">✅ ' + fy + '年度計算・PDF保存済</span>';
+    }
+    if (it.isLedgerSaved) {
+      return '<span class="bulk-st-pill is-calc">🔵 ' + fy + '年度年収計算済（PDF未保存）</span>';
+    }
+    return '<span class="bulk-st-pill is-draft">⚪ 試算のみ（台帳未保存）</span>';
   }
 
   function renderLayout(host) {
     var prevYr = AppStore.state.prevFiscalYear || (AppStore.getActiveFiscalYear() - 1);
     var curYr = AppStore.getActiveFiscalYear();
-    var drvOn = AppStore.shouldSavePdfToDrive();
     var defPurpose = getDefaultPurpose();
 
     host.innerHTML =
       '<style>' +
-        '.bulk-purpose-pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;}@media(max-width:780px){.bulk-purpose-pair{grid-template-columns:1fr;}}' +
+        '.bulk-purpose-pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;}' +
+        '@media(max-width:780px){.bulk-purpose-pair{grid-template-columns:1fr;}}' +
         '.bulk-p-btn{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:10px;border:1.5px solid #94A3B8;background:#F8FAFC;text-align:left;cursor:pointer;}' +
-        '.bulk-p-btn.is-active{border:2px solid #2563EB;background:#EFF6FF;box-shadow:0 3px 10px rgba(37,99,235,.14);}' +
-        '.bulk-p-btn b{display:block;font-size:13px;color:#0F172A;}.bulk-p-btn small{display:block;font-size:11px;color:#475569;margin-top:2px;}' +
-        '.bulk-p-badge{font-size:10px;font-weight:800;padding:2px 8px;border-radius:999px;background:#E2E8F0;color:#334155;white-space:nowrap;}.bulk-p-btn.is-active .bulk-p-badge{background:#2563EB;color:#FFFFFF;}' +
-        '.bulk-guide-box{border-radius:10px;padding:12px 15px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;}' +
-        '.bulk-guide-box.is-step2{background:#FFFBEB;border:2px solid #F59E0B;}.bulk-guide-box.is-step3{background:#EFF6FF;border:2px solid #2563EB;}.bulk-guide-box.is-done{background:#ECFDF5;border:2px solid #10B981;}' +
-        '.bulk-st-pill{display:inline-flex;align-items:center;gap:3px;font-size:10px;font-weight:800;padding:2px 6px;border-radius:5px;margin-left:4px;white-space:nowrap;text-decoration:none;}' +
-        '.bulk-st-pill.is-unsaved{background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;}.bulk-st-pill.is-calc{background:#DBEAFE;color:#1E40AF;border:1px solid #93C5FD;}.bulk-st-pill.is-pdf{background:#DCFCE7;color:#166534;border:1px solid #86EFAC;}' +
-        '#bulkResultTable td,#bulkResultTable th{white-space:nowrap;}#bulkResultTable td.col-shift-raw{white-space:pre-line;min-width:290px;max-width:380px;font-size:11.5px;line-height:1.48;color:#1E293B;background:#F8FAFC !important;}' +
-        '.bulk-split-view{display:grid;grid-template-columns:310px minmax(0,1fr);gap:14px;align-items:start;background:#E2E8F0;border:1.5px solid #94A3B8;border-radius:12px;padding:12px;}@media(max-width:900px){.bulk-split-view{grid-template-columns:1fr;}}' +
-        '.bulk-nav-panel{background:#F8FAFC;border:1.5px solid #94A3B8;border-radius:10px;padding:10px;min-width:0;}.bulk-doc-nav{max-height:calc(100vh - 290px);overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:3px;}' +
-        '.bulk-doc-nav-item{padding:9px 11px;border-radius:8px;border:1.5px solid #CBD5E1;background:#FFFFFF;cursor:pointer;text-align:left;}.bulk-doc-nav-item.is-active{border:2px solid #1D4ED8;background:#EFF6FF;}' +
+        '.bulk-p-btn.is-active{border:2px solid #2563EB;background:#EFF6FF;}' +
+        '.bulk-p-btn b{display:block;font-size:13px;color:#0F172A;}' +
+        '.bulk-p-btn small{display:block;font-size:11px;color:#475569;margin-top:2px;}' +
+        '.bulk-p-badge{font-size:10px;font-weight:800;padding:2px 8px;border-radius:999px;background:#E2E8F0;color:#334155;white-space:nowrap;}' +
+        '.bulk-p-btn.is-active .bulk-p-badge{background:#2563EB;color:#FFFFFF;}' +
+
+        /* 次ステップ提案バナー（計算後に何をすれば完了か一目で誘導） */
+        '.bulk-next-banner{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:12px 16px;border-radius:10px;margin-bottom:10px;border:2px solid #2563EB;background:#EFF6FF;}' +
+        '.bulk-next-banner.is-done{border-color:#16A34A;background:#F0FDF4;}' +
+        '.bulk-next-cta{display:inline-flex;align-items:center;gap:6px;padding:10px 16px;border-radius:8px;font-size:13px;font-weight:800;border:none;cursor:pointer;background:#16A34A;color:#FFFFFF;box-shadow:0 3px 10px rgba(22,163,74,.25);}' +
+        '.bulk-next-cta:hover{background:#15803D;}' +
+
+        '.bulk-st-pill{display:inline-block;font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:5px;margin-top:3px;}' +
+        '.bulk-st-pill.is-pdf{background:#DCFCE7;color:#166534;border:1px solid #86EFAC;}' +
+        '.bulk-st-pill.is-calc{background:#DBEAFE;color:#1E40AF;border:1px solid #93C5FD;}' +
+        '.bulk-st-pill.is-draft{background:#F1F5F9;color:#475569;border:1px solid #CBD5E1;}' +
+
+        '#bulkResultTable td,#bulkResultTable th{white-space:nowrap;vertical-align:top;}' +
+        '#bulkResultTable td.col-shift-raw{white-space:pre-line;min-width:290px;max-width:380px;font-size:11.5px;line-height:1.48;color:#1E293B;background:#F8FAFC !important;}' +
+        '.bulk-split-view{display:grid;grid-template-columns:310px minmax(0,1fr);gap:14px;align-items:start;background:#E2E8F0;border:1.5px solid #94A3B8;border-radius:12px;padding:12px;}' +
+        '@media(max-width:900px){.bulk-split-view{grid-template-columns:1fr;}}' +
+        '.bulk-nav-panel{background:#F8FAFC;border:1.5px solid #94A3B8;border-radius:10px;padding:10px;min-width:0;}' +
+        '.bulk-nav-header{font-size:12px;font-weight:800;color:#0F172A;padding-bottom:8px;margin-bottom:8px;border-bottom:2px solid #CBD5E1;}' +
+        '.bulk-doc-nav{max-height:calc(100vh - 290px);overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:3px;}' +
+        '.bulk-doc-nav-item{padding:9px 11px;border-radius:8px;border:1.5px solid #CBD5E1;background:#FFFFFF;cursor:pointer;text-align:left;}' +
+        '.bulk-doc-nav-item.is-active{border:2px solid #1D4ED8;background:#EFF6FF;}' +
         '.bulk-doc-dept-tag{display:inline-block;font-size:10.5px;font-weight:700;color:#334155;background:#F1F5F9;border:1px solid #CBD5E1;padding:1px 6px;border-radius:4px;margin-left:4px;}' +
-        '.bulk-detail-card{background:#F8FAFC;border:1.5px solid #94A3B8;border-radius:10px;padding:16px;min-width:0;max-width:100%;overflow-x:auto;}.bulk-detail-hero{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;padding:13px 16px;border-radius:9px;background:#0F172A;color:#FFFFFF;margin-bottom:14px;}' +
-        '.bulk-sec-box{background:#FFFFFF;border:1.5px solid #CBD5E1;border-radius:9px;padding:12px 14px;min-width:0;}.bulk-sec-title{font-size:12.5px;font-weight:800;color:#0F172A;padding-bottom:6px;margin-bottom:10px;border-bottom:1.5px solid #E2E8F0;}' +
-        '.bulk-shift-box{background:#F8FAFC;border:1px solid #CBD5E1;border-radius:7px;padding:10px 12px;font-size:12.5px;line-height:1.6;white-space:pre-line;color:#0F172A;}.bulk-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start;}@media(max-width:1020px){.bulk-detail-grid{grid-template-columns:1fr;}}' +
-        '.bulk-prog-bar-bg{width:100%;height:14px;background:#E2E8F0;border-radius:999px;overflow:hidden;margin:10px 0;}.bulk-prog-bar-fill{height:100%;background:#16A34A;width:0%;transition:width .2s;}' +
+        '.bulk-detail-card{background:#F8FAFC;border:1.5px solid #94A3B8;border-radius:10px;padding:16px;min-width:0;max-width:100%;overflow-x:auto;}' +
+        '.bulk-detail-hero{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;padding:13px 16px;border-radius:9px;background:#0F172A;color:#FFFFFF;margin-bottom:14px;}' +
+        '.bulk-sec-box{background:#FFFFFF;border:1.5px solid #CBD5E1;border-radius:9px;padding:12px 14px;min-width:0;}' +
+        '.bulk-sec-title{font-size:12.5px;font-weight:800;color:#0F172A;padding-bottom:6px;margin-bottom:10px;border-bottom:1.5px solid #E2E8F0;}' +
+        '.bulk-shift-box{background:#F8FAFC;border:1px solid #CBD5E1;border-radius:7px;padding:10px 12px;font-size:12.5px;line-height:1.6;white-space:pre-line;color:#0F172A;}' +
+        '.bulk-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start;}' +
+        '@media(max-width:1020px){.bulk-detail-grid{grid-template-columns:1fr;}}' +
+        '.pipe-bar-track{width:100%;height:14px;background:#E2E8F0;border-radius:999px;overflow:hidden;margin:10px 0;}' +
+        '.pipe-bar-fill{height:100%;width:0%;background:#16A34A;transition:width .2s ease;}' +
       '</style>' +
 
       '<div class="card" style="margin-bottom:12px;border:1.5px solid #94A3B8;">' +
         '<div class="card-head" style="background:#F8FAFC;border-bottom:1.5px solid #CBD5E1;">' +
           '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
-            '<h2 class="card-title">一括計算・台帳保存・PDF出力</h2>' +
+            '<h2 class="card-title">一括計算・台帳＆PDFドライブ保存</h2>' +
             '<div class="seg-group" id="bulkLayoutModeSeg">' +
               '<button type="button" class="seg-btn is-active" data-lmode="table">📋 一覧表示</button>' +
               '<button type="button" class="seg-btn" data-lmode="individual">👤 医師別個別ビュー</button>' +
@@ -56,65 +94,87 @@ var ModeBulkView = (function () {
             '<span id="bulkSourceMetaBadge" style="font-size:11px;font-weight:700;color:#1D4ED8;background:#EFF6FF;border:1px solid #BFDBFE;padding:3px 9px;border-radius:999px;"></span>' +
           '</div>' +
           '<div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap;">' +
-            '<label class="bulk-drive-pill ' + (drvOn ? '' : 'is-off') + '"><input type="checkbox" class="js-pdf-drive-chk" ' + (drvOn ? 'checked' : '') + '><span>📁 ドライブ保存</span></label>' +
-            '<a id="bulkFolderQuickLink" href="#" target="_blank" rel="noopener" class="btn-secondary" style="display:none;color:#047857;border-color:#6EE7B7;">📁 保存先フォルダ</a>' +
-            '<button type="button" class="btn-ghost" id="btnBulkRecalc" style="padding:6px 10px;">↻ 再計算</button>' +
-            '<button type="button" class="btn-secondary" id="btnBulkSave">② 台帳保存のみ</button>' +
-            '<button type="button" class="btn-primary" id="btnBulkPdf">③ PDF出力（再開対応）</button>' +
+            '<a id="bulkFolderQuickLink" href="#" target="_blank" rel="noopener" class="btn-secondary" style="display:none;color:#047857;border-color:#6EE7B7;">📁 保存先ドライブ</a>' +
+            '<button type="button" class="btn-secondary" id="btnBulkRecalc">↻ 最新データで再計算</button>' +
+            '<button type="button" class="btn-ghost" id="btnBulkSave" style="font-size:11.5px;">台帳のみ保存</button>' +
+            '<button type="button" class="btn-ghost" id="btnForceAllPdf" style="font-size:11.5px;" title="作成済も含めて全件PDFを上書き再出力">全件PDF再作成</button>' +
           '</div>' +
         '</div>' +
 
         '<div class="card-body">' +
-          '<div id="bulkNextStepBanner"></div>' +
-
           '<div class="bulk-purpose-pair" id="bulkPurposeCards">' +
             '<button type="button" class="bulk-p-btn ' + (defPurpose === 'migration_calc' ? 'is-active' : '') + '" data-purpose="migration_calc">' +
-              '<div style="flex:1;min-width:0;"><b>移行シート（確定のみ）で一括計算</b><small>ステータス「確定」の医師を ' + curYr + '年度 台帳へ計算・保存・PDF出力</small></div>' +
+              '<div style="flex:1;min-width:0;">' +
+                '<b>移行シート（確定のみ）で一括計算</b>' +
+                '<small>ステータス「確定」の医師を計算 → ' + curYr + '年度 台帳保存 ＆ PDFドライブ保存</small>' +
+              '</div>' +
               '<span class="bulk-p-badge">' + (isMigrationSeason_() ? '時期推奨' : '次年度用') + '</span>' +
             '</button>' +
             '<button type="button" class="bulk-p-btn ' + (defPurpose === 'ishi_joho_calc' ? 'is-active' : '') + '" data-purpose="ishi_joho_calc">' +
-              '<div style="flex:1;min-width:0;"><b>医師情報シートで一括計算</b><small>現行契約（常勤）をベースに現在の勤務シフト・年収・時給を一括計算</small></div>' +
+              '<div style="flex:1;min-width:0;">' +
+                '<b>医師情報シートで一括計算</b>' +
+                '<small>現行契約（常勤）をベースに勤務シフト・年収・時給を一括計算</small>' +
+              '</div>' +
               '<span class="bulk-p-badge">' + (!isMigrationSeason_() ? '時期推奨' : '現行契約') + '</span>' +
             '</button>' +
           '</div>' +
 
+          /* 計算後の「次のステップ提案バナー」 */
+          '<div id="bulkNextStepBanner" class="bulk-next-banner"></div>' +
+
           '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:6px;border-top:1px solid #E2E8F0;">' +
             '<div class="chip-row" style="margin-top:0;">' +
               '<span class="chip">確定対象 <b id="bulkSumCount" class="num">0 名</b></span>' +
-              '<span class="chip">台帳未保存 <b id="bulkNewCount" class="num" style="color:#D97706;">0 名</b></span>' +
-              '<span class="chip">PDF保存済 <b id="bulkPdfDoneCount" class="num" style="color:#166534;">0 名</b></span>' +
+              '<span class="chip">台帳未保存 <b id="bulkNewCount" class="num" style="color:#1D4ED8;">0 名</b></span>' +
+              '<span class="chip">PDF未保存 <b id="bulkMissingPdfCount" class="num" style="color:#D97706;">0 名</b></span>' +
               '<span class="chip">提示年収計 <b id="bulkSumAnnual" class="num">—</b></span>' +
               '<span class="chip">平均週時間 <b id="bulkAvgWeekHrs" class="num">—</b></span>' +
               '<span class="chip">加重平均時給 <b id="bulkWeightedHourly" class="num">—</b></span>' +
             '</div>' +
-            '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:11.5px;font-weight:700;color:#334155;">' +
-              '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="bulkProtectExistingChk" checked><span>計算済の既存台帳は保護</span></label>' +
-              '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:#0F766E;"><input type="checkbox" id="bulkWriteBackMigrationChk" checked><span>移行シートにも「年収計算済」と記載する</span></label>' +
-            '</div>' +
+            '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:11.5px;font-weight:700;color:#334155;">' +
+              '<input type="checkbox" id="bulkProtectExistingChk" checked>' +
+              '<span>台帳登録済の医師は金額上書き保護（未登録者のみ追加）</span>' +
+            '</label>' +
           '</div>' +
 
           '<details style="margin-top:10px;border:1px solid #CBD5E1;border-radius:8px;padding:7px 11px;background:#F8FAFC;">' +
             '<summary style="font-size:11.5px;font-weight:700;color:#475569;cursor:pointer;">🔎 詳細条件・ソース切替・エリア／主務拠点・氏名検索</summary>' +
             '<div style="display:grid;grid-template-columns:1.2fr 0.7fr 1fr 0.8fr 1fr;gap:8px;margin-top:10px;">' +
-              '<div class="field"><label>ソース</label><select id="bulkSourceSelect">' +
-                '<option value="migration" ' + (defPurpose === 'migration_calc' ? 'selected' : '') + '>移行シート（確定のみ）</option>' +
-                '<option value="ishi_joho" ' + (defPurpose === 'ishi_joho_calc' ? 'selected' : '') + '>医師情報シート</option>' +
-                '<option value="saved_target">' + curYr + '年度 台帳</option><option value="saved_prev">' + prevYr + '年度 台帳</option>' +
-              '</select></div>' +
-              '<div class="field"><label>計算年度</label><select id="bulkTargetFySelect"><option value="' + curYr + '" selected>' + curYr + '年度</option><option value="' + prevYr + '">' + prevYr + '年度</option></select></div>' +
+              '<div class="field"><label>ソース</label>' +
+                '<select id="bulkSourceSelect">' +
+                  '<option value="migration" ' + (defPurpose === 'migration_calc' ? 'selected' : '') + '>移行シート（確定のみ）</option>' +
+                  '<option value="ishi_joho" ' + (defPurpose === 'ishi_joho_calc' ? 'selected' : '') + '>医師情報シート</option>' +
+                  '<option value="saved_target">' + curYr + '年度 台帳</option>' +
+                  '<option value="saved_prev">' + prevYr + '年度 台帳</option>' +
+                '</select>' +
+              '</div>' +
+              '<div class="field"><label>計算年度</label>' +
+                '<select id="bulkTargetFySelect">' +
+                  '<option value="' + curYr + '" selected>' + curYr + '年度</option>' +
+                  '<option value="' + prevYr + '">' + prevYr + '年度</option>' +
+                '</select>' +
+              '</div>' +
               '<div class="field"><label>主務拠点</label><select id="bulkClinicFilter"></select></div>' +
-              '<div class="field"><label>区分</label><select id="bulkMgrFilter"><option value="">すべて</option><option value="yes">管理医師</option><option value="no">一般常勤</option></select></div>' +
+              '<div class="field"><label>区分</label>' +
+                '<select id="bulkMgrFilter"><option value="">すべて</option><option value="yes">管理医師</option><option value="no">一般常勤</option></select>' +
+              '</div>' +
               '<div class="field"><label>氏名・医籍検索</label><input type="text" id="bulkSearchInput" placeholder="検索..."></div>' +
             '</div>' +
-            '<div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><span style="font-size:11px;font-weight:700;color:#64748B;">エリア：</span><div class="seg-group" id="bulkAreaSeg"></div></div>' +
+            '<div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+              '<span style="font-size:11px;font-weight:700;color:#64748B;">エリア：</span><div class="seg-group" id="bulkAreaSeg"></div>' +
+            '</div>' +
           '</details>' +
         '</div>' +
       '</div>' +
 
       '<div class="card" id="bulkTableCard" style="border:1.5px solid #94A3B8;">' +
         '<div class="bulk-table-wrap" style="overflow-x:auto;">' +
-          '<table class="kv-table" id="bulkResultTable" style="min-width:1200px;">' +
-            '<thead><tr><th>医師名 / 作業状態</th><th>エリア / 主務拠点</th><th>区分</th><th>評価</th><th>基本時給</th><th>週時間</th><th>月給総額</th><th>確定提示年収</th><th>契約内容（シフト）</th><th>平均時給</th><th>単票PDF</th></tr></thead>' +
+          '<table class="kv-table" id="bulkResultTable" style="min-width:1180px;">' +
+            '<thead><tr>' +
+              '<th>医師名 / 完了ステータス</th><th>エリア / 主務拠点</th><th>区分</th><th>評価</th>' +
+              '<th>基本時給</th><th>週時間</th><th>月給総額</th><th>確定提示年収</th>' +
+              '<th>契約内容（シフト）</th><th>平均時給</th><th>PDF・ドライブ</th>' +
+            '</tr></thead>' +
             '<tbody id="bulkResultTbody"></tbody>' +
           '</table>' +
         '</div>' +
@@ -122,21 +182,33 @@ var ModeBulkView = (function () {
 
       '<div id="bulkIndividualCard" style="display:none;">' +
         '<div class="bulk-split-view">' +
-          '<div class="bulk-nav-panel"><div style="font-size:12px;font-weight:800;padding-bottom:8px;margin-bottom:8px;border-bottom:2px solid #CBD5E1;">医師を選択</div><div id="bulkIndividualNavList" class="bulk-doc-nav"></div></div>' +
+          '<div class="bulk-nav-panel"><div class="bulk-nav-header">医師を選択（エリア→管理→常勤順）</div><div id="bulkIndividualNavList" class="bulk-doc-nav"></div></div>' +
           '<div id="bulkIndividualDetail" class="bulk-detail-card"></div>' +
         '</div>' +
       '</div>' +
 
-      '<div class="modal-backdrop" id="bulkPdfProgressModal" style="display:none;z-index:1160;">' +
-        '<div style="background:#FFFFFF;border-radius:12px;width:92%;max-width:540px;padding:20px 24px;border:2px solid #0F172A;box-shadow:0 24px 48px rgba(15,23,42,.3);">' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;"><h3 style="margin:0;font-size:15px;font-weight:800;" id="bulkProgTitle">📁 PDF作成＆ドライブ順次保存中...</h3><span id="bulkProgCount" style="font-weight:800;color:#16A34A;">0 / 0</span></div>' +
-          '<div class="bulk-prog-bar-bg"><div class="bulk-prog-bar-fill" id="bulkProgBar"></div></div>' +
-          '<div id="bulkProgCurrentDoc" style="font-size:12.5px;font-weight:700;color:#334155;margin-bottom:6px;">準備中...</div>' +
-          '<div style="font-size:11px;color:#64748B;line-height:1.5;">※1名ずつ順次ドライブ保存しているためGASの6分制限（タイムアウト）になりません。途中で中断しても、保存済みの医師を自動スキップして続きから再開できます。</div>' +
-          '<div id="bulkProgErrors" style="display:none;margin-top:8px;padding:8px;background:#FEF2F2;border:1px solid #FCA5A5;border-radius:6px;font-size:11px;color:#991B1B;max-height:90px;overflow-y:auto;"></div>' +
-          '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">' +
-            '<button type="button" class="btn-secondary" id="btnBulkProgStop">⏸ ここで一時中断（あとで再開可）</button>' +
-            '<button type="button" class="btn-primary" id="btnBulkProgClose" style="display:none;">完了して閉じる</button>' +
+      /* タイムアウト回避・順次PDFドライブ保存＆途中再開モーダル */
+      '<div class="modal-backdrop" id="bulkPipelineModal" style="display:none;z-index:1200;">' +
+        '<div style="background:#FFFFFF;border-radius:12px;width:94%;max-width:580px;border:2px solid #1E293B;box-shadow:0 24px 48px rgba(15,23,42,.3);overflow:hidden;">' +
+          '<div class="modal-head"><h3 class="modal-title" id="bulkPipeTitle">台帳保存 ＆ PDFドライブ保存</h3></div>' +
+          '<div style="padding:18px 20px;">' +
+            '<div id="bulkPipePhaseText" style="font-size:13px;font-weight:800;color:#0F172A;">準備中...</div>' +
+            '<div class="pipe-bar-track"><div id="bulkPipeBarFill" class="pipe-bar-fill"></div></div>' +
+            '<div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;color:#475569;">' +
+              '<span id="bulkPipeCurrentDoc">待機中</span><span id="bulkPipeCountText" class="num">0 / 0 名</span>' +
+            '</div>' +
+            '<div style="margin-top:10px;font-size:11.5px;color:#047857;background:#ECFDF5;border:1px solid #A7F3D0;padding:8px 10px;border-radius:7px;">' +
+              '🛡️ <b>タイムアウト防止・途中再開保険ON：</b>1名ずつドライブへ確定保存しています。途中で中断しても、完了した医師はすべて記録され次回「残り人数」から再開できます。' +
+            '</div>' +
+            '<div id="bulkPipeErrorBox" style="display:none;margin-top:8px;padding:8px 10px;border-radius:7px;background:#FEF2F2;border:1px solid #FCA5A5;color:#991B1B;font-size:11.5px;max-height:90px;overflow-y:auto;"></div>' +
+          '</div>' +
+          '<div class="modal-foot" style="justify-content:space-between;">' +
+            '<button type="button" class="btn-secondary" id="btnPipePause" style="color:#B91C1C;border-color:#FCA5A5;">⏸ 一時中断する</button>' +
+            '<div style="display:flex;gap:8px;">' +
+              '<a id="btnPipeOpenDrive" href="#" target="_blank" rel="noopener" class="btn-secondary" style="display:none;color:#047857;border-color:#6EE7B7;">📁 ドライブを開く</a>' +
+              '<button type="button" class="btn-ghost" id="btnPipeClose" style="display:none;">閉じる</button>' +
+              '<button type="button" class="btn-primary" id="btnPipeGoMail" style="display:none;background:#16A34A;border-color:#15803D;">✉️ 契約メール送信へ進む ▶</button>' +
+            '</div>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -144,53 +216,47 @@ var ModeBulkView = (function () {
     refreshClinicFilter('ALL', '');
   }
 
-  function renderNextStepBanner(info, handlers) {
+  function renderNextStepBanner(info, onRunPipeline, onJumpMail) {
     var box = document.getElementById('bulkNextStepBanner');
     if (!box) return;
-    if (!info.total) { box.innerHTML = ''; return; }
-    var unconfNote = info.unconfirmed > 0
-      ? (' <span style="display:inline-block;background:#FEE2E2;color:#991B1B;font-weight:800;padding:2px 8px;border-radius:999px;font-size:11px;margin-left:6px;">⚠️ 移行シート未確定 残り ' + info.unconfirmed + '名（確定後に追加可能）</span>')
-      : ' <span style="display:inline-block;background:#DCFCE7;color:#166534;font-weight:800;padding:2px 8px;border-radius:999px;font-size:11px;margin-left:6px;">移行シート全員確定済</span>';
-
-    if (info.unsaved > 0) {
-      box.innerHTML =
-        '<div class="bulk-guide-box is-step2">' +
-          '<div style="flex:1;min-width:260px;">' +
-            '<div style="font-size:13px;font-weight:800;color:#92400E;">👉 ステップ1（試算）完了！まだ ' + info.unsaved + '名 が『' + info.fy + '年度』台帳に未保存です' + unconfNote + '</div>' +
-            '<div style="font-size:11.5px;color:#78350F;margin-top:3px;">右の緑ボタンを押すと、<b>台帳への保存（「' + info.fy + '年度年収計算済」記載）と全員分のPDFドライブ保存</b>までタイムアウトなしで一括完了します。</div>' +
-          '</div>' +
-          '<button type="button" class="btn-primary" id="btnGuideSaveAndPdf" style="background:#16A34A;border-color:#15803D;font-weight:800;">🚀 台帳保存 ＋ PDFドライブ保存で作業完了する</button>' +
-        '</div>';
-      document.getElementById('btnGuideSaveAndPdf').addEventListener('click', handlers.onSaveAndPdfAll);
-    } else if (info.missingPdf > 0) {
-      box.innerHTML =
-        '<div class="bulk-guide-box is-step3">' +
-          '<div style="flex:1;min-width:260px;">' +
-            '<div style="font-size:13px;font-weight:800;color:#1E40AF;">📁 台帳保存（' + info.fy + '年度年収計算済）は全員完了！残り ' + info.missingPdf + '名 のPDF保存が未完了です' + unconfNote + '</div>' +
-            '<div style="font-size:11.5px;color:#1E3A8A;margin-top:3px;">すでにPDF作成済の ' + info.pdfDone + '名 は自動スキップし、未作成の残り ' + info.missingPdf + '名 分から順次ドライブ保存します。</div>' +
-          '</div>' +
-          '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-            '<button type="button" class="btn-primary" id="btnGuideResumePdf" style="background:#2563EB;border-color:#1D4ED8;font-weight:800;">▶ 未出力の残り ' + info.missingPdf + '名 のPDFをドライブ保存</button>' +
-            '<button type="button" class="btn-secondary" id="btnGuideGoMail">✉️ 契約メール送信へ進む ▶</button>' +
-          '</div>' +
-        '</div>';
-      document.getElementById('btnGuideResumePdf').addEventListener('click', function () { handlers.onRunPdfQueue(true); });
-      document.getElementById('btnGuideGoMail').addEventListener('click', handlers.onGoToMail);
-    } else {
-      box.innerHTML =
-        '<div class="bulk-guide-box is-done">' +
-          '<div style="flex:1;min-width:260px;">' +
-            '<div style="font-size:13px;font-weight:800;color:#065F46;">🎉 ' + info.fy + '年度の一括計算・台帳保存・PDFドライブ保存（全 ' + info.total + '名）がすべて完了しています！' + unconfNote + '</div>' +
-            '<div style="font-size:11.5px;color:#047857;margin-top:3px;">このまま「契約メール・返信」タブへ進んで、確定医師への契約案内メールを確認・送信できます。</div>' +
-          '</div>' +
-          '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-            '<button type="button" class="btn-ghost" id="btnGuideRegenAllPdf" style="font-size:11.5px;">全件PDFを再作成</button>' +
-            '<button type="button" class="btn-primary" id="btnGuideGoMailDone" style="background:#059669;border-color:#047857;font-weight:800;">✉️ 契約メール送信画面へ進む ▶</button>' +
-          '</div>' +
-        '</div>';
-      document.getElementById('btnGuideRegenAllPdf').addEventListener('click', function () { handlers.onRunPdfQueue(false); });
-      document.getElementById('btnGuideGoMailDone').addEventListener('click', handlers.onGoToMail);
+    if (!info.total) {
+      box.className = 'bulk-next-banner';
+      box.innerHTML = '<div style="font-size:12.5px;font-weight:700;color:#475569;">対象の医師データを読み込んでいます...</div>';
+      return;
     }
+
+    var unconfNote = info.skippedUnconfirmed > 0
+      ? (' ｜ <b style="color:#B45309;">⏳ 移行シート「未確定」残り ' + info.skippedUnconfirmed + '名</b>（確定後に追加実行できます）')
+      : ' ｜ 移行シート未確定 0名';
+
+    if (info.unsaved === 0 && info.missingPdf === 0) {
+      box.className = 'bulk-next-banner is-done';
+      box.innerHTML =
+        '<div>' +
+          '<div style="font-size:14px;font-weight:800;color:#166534;">🎉 ' + info.fy + '年度 年収計算・台帳保存・PDFドライブ保存がすべて完了しています！（完了 ' + info.total + '名）</div>' +
+          '<div style="font-size:12px;color:#15803D;margin-top:3px;">全員に「' + info.fy + '年度計算・PDF保存済」が記録されました' + unconfNote + '</div>' +
+        '</div>' +
+        '<button type="button" class="bulk-next-cta" id="btnBannerGoMail">✉️ 次の作業：契約メール送信へ進む ▶</button>';
+      document.getElementById('btnBannerGoMail').addEventListener('click', onJumpMail);
+      return;
+    }
+
+    var isResume = (info.unsaved === 0 && info.missingPdf > 0 && info.missingPdf < info.total);
+    var headline = isResume
+      ? ('⏯️ 前回の途中から再開できます：残り ' + info.missingPdf + '名 のPDFドライブ保存が未完了です')
+      : ('📌 STEP 1（試算）完了：続けて下のボタンで「' + info.fy + '年度台帳への保存 ＆ PDFドライブ保存」を完了してください');
+    var btnLabel = isResume
+      ? ('▶ 途中から再開：残り ' + info.missingPdf + '名 のPDFをドライブ保存する')
+      : ('🚀 STEP 2：台帳保存 ＋ PDFドライブ保存を一括完了する（未完了 ' + Math.max(info.unsaved, info.missingPdf) + '名）');
+
+    box.className = 'bulk-next-banner';
+    box.innerHTML =
+      '<div style="flex:1;min-width:260px;">' +
+        '<div style="font-size:13.5px;font-weight:800;color:#1E3A8A;">' + headline + '</div>' +
+        '<div style="font-size:12px;color:#334155;margin-top:3px;">確定対象 <b>' + info.total + '名</b>（台帳未保存 <b>' + info.unsaved + '名</b> ／ PDF未保存 <b>' + info.missingPdf + '名</b>）' + unconfNote + '</div>' +
+      '</div>' +
+      '<button type="button" class="bulk-next-cta" id="btnBannerRunAll">' + btnLabel + '</button>';
+    document.getElementById('btnBannerRunAll').addEventListener('click', onRunPipeline);
   }
 
   function renderAreaButtons(activeArea, onSelectArea) {
@@ -199,7 +265,7 @@ var ModeBulkView = (function () {
     seg.innerHTML = ['ALL'].concat(AppStore.getAreas()).map(function (a) {
       return '<button type="button" class="seg-btn ' + (a === activeArea ? 'is-active' : '') + '" data-area="' + AppStore.escHtml(a) + '">' + AppStore.escHtml(a === 'ALL' ? '全エリア' : a) + '</button>';
     }).join('');
-    seg.querySelectorAll('[data-area]').forEach(function (btn) { btn.addEventListener('click', function () { if (onSelectArea) onSelectArea(btn.dataset.area); }); });
+    seg.querySelectorAll('[data-area]').forEach(function (btn) { btn.addEventListener('click', function () { onSelectArea(btn.dataset.area); }); });
   }
 
   function refreshClinicFilter(area, currentVal) {
@@ -208,84 +274,107 @@ var ModeBulkView = (function () {
   }
 
   function renderSummary(items) {
-    var count = items.length, newCnt = 0, pdfCnt = 0, sumAnnual = 0, sumWeek = 0, sumRiron = 0, sumYearHrs = 0;
+    var count = items.length, unsaved = 0, noPdf = 0, sumAnnual = 0, sumWeek = 0, sumRiron = 0, sumYearHrs = 0;
     items.forEach(function (it) {
-      if (!it.alreadyInTarget) newCnt++;
-      if (it.hasSavedPdf) pdfCnt++;
+      if (!it.isLedgerSaved) unsaved++;
+      if (!it.isPdfSaved) noPdf++;
       sumAnnual += Number(it.calc.annualTeiji) || 0;
       sumWeek += Number(it.calc.weekHours) || 0;
       sumRiron += Number(it.calc.annualRiron) || 0;
       sumYearHrs += Number(it.calc.yearHours) || 0;
     });
     document.getElementById('bulkSumCount').textContent = count + ' 名';
-    document.getElementById('bulkNewCount').textContent = newCnt + ' 名';
-    document.getElementById('bulkPdfDoneCount').textContent = pdfCnt + ' / ' + count + ' 名';
+    document.getElementById('bulkNewCount').textContent = unsaved + ' 名';
+    document.getElementById('bulkMissingPdfCount').textContent = noPdf + ' 名';
     document.getElementById('bulkSumAnnual').textContent = AppStore.fmtYen(sumAnnual);
     document.getElementById('bulkAvgWeekHrs').textContent = (count > 0 ? Math.round((sumWeek / count) * 10) / 10 : 0) + ' h';
     document.getElementById('bulkWeightedHourly').textContent = AppStore.fmtYen(sumYearHrs > 0 ? Math.round(sumRiron / sumYearHrs) : 0);
   }
 
-  function buildStatusBadgesHtml_(it) {
-    if (!it.alreadyInTarget) return '<span class="bulk-st-pill is-unsaved">⏳ 未保存（試算）</span>';
-    var h = '<span class="bulk-st-pill is-calc">✅ ' + it.calcFy + '年度年収計算済</span>';
-    if (it.hasSavedPdf) h += '<a href="' + AppStore.escHtml(it.savedPdfUrl) + '" target="_blank" rel="noopener" class="bulk-st-pill is-pdf" title="保存済PDFを開く">📁 PDF保存済</a>';
-    return h;
-  }
-
   function renderRows(items, onEvalChange, onRowPdfClick, onSelectDoctor) {
     var tbody = document.getElementById('bulkResultTbody');
     if (!tbody) return;
-    if (!items.length) { tbody.innerHTML = '<tr><td colspan="11" style="padding:20px;color:var(--ink-400);">該当データなし</td></tr>'; return; }
+    if (!items.length) { tbody.innerHTML = '<tr><td colspan="11" style="padding:20px;color:#94A3B8;">該当データなし</td></tr>'; return; }
     tbody.innerHTML = items.map(function (it, idx) {
-      var meta = AppStore.getClinicMeta(it.mainClinic), gEsc = AppStore.escHtml(meta.group || ''), gStyle = meta.group ? AppStore.getGroupStyleVars(meta.group) : '';
+      var meta = AppStore.getClinicMeta(it.mainClinic);
       var deptShort = formatShortDept_((it.rawRow && it.rawRow['専門']) || '');
+      var pdfCell = it.isPdfSaved
+        ? ('<div style="display:flex;flex-direction:column;gap:4px;"><a href="' + AppStore.escHtml(it.savedPdfUrl) + '" target="_blank" rel="noopener" style="font-size:11.5px;font-weight:800;color:#047857;text-decoration:underline;">📁 保存済PDFを開く</a><button type="button" class="btn-ghost" data-bulk-pdf="' + idx + '" style="padding:2px 6px;font-size:10.5px;">再作成</button></div>')
+        : ('<button type="button" class="btn-secondary" data-bulk-pdf="' + idx + '" style="padding:4px 9px;font-size:11.5px;">📄 保存＆PDF</button>');
+
       return '<tr>' +
-        '<td><button type="button" data-open-ind="' + idx + '" style="font-weight:700;background:none;border:none;padding:0;cursor:pointer;color:#1D4ED8;text-decoration:underline;">' + AppStore.escHtml(it.name) + '</button><span class="bulk-doc-dept-tag">' + AppStore.escHtml(deptShort) + '</span>' + buildStatusBadgesHtml_(it) + '</td>' +
-        '<td>' + (meta.group ? '<span class="grp-badge" style="' + gStyle + '">' + gEsc + '</span>' : '') + AppStore.escHtml(it.mainClinic || '—') + '</td>' +
+        '<td><div><button type="button" data-open-ind="' + idx + '" style="font-weight:800;background:none;border:none;padding:0;cursor:pointer;color:#1D4ED8;text-decoration:underline;">' + AppStore.escHtml(it.name) + '</button><span class="bulk-doc-dept-tag">' + AppStore.escHtml(deptShort) + '</span></div>' + buildWorkStatusBadge_(it) + '</td>' +
+        '<td>' + (meta.group ? '<span class="grp-badge" style="' + AppStore.getGroupStyleVars(meta.group) + '">' + AppStore.escHtml(meta.group) + '</span>' : '') + AppStore.escHtml(it.mainClinic || '—') + '</td>' +
         '<td>' + (it.isManager ? '<b style="color:#1D4ED8;">管理医師</b>' : '一般常勤') + '</td>' +
-        '<td><select data-bulk-eval="' + idx + '" style="padding:3px 6px;border-radius:4px;border:1px solid var(--border-strong);font-weight:600;">' + ['S', 'A', 'B', 'C', 'D'].map(function (rk) { return '<option value="' + rk + '" ' + (it.evalRank === rk ? 'selected' : '') + '>' + rk + '</option>'; }).join('') + '</select></td>' +
-        '<td class="num">' + AppStore.fmtYen(it.baseWage) + '</td><td class="num">' + it.calc.weekHours + 'h</td><td class="num">' + AppStore.fmtYen(it.calc.monthlyTotal) + '</td>' +
-        '<td class="num" style="color:var(--accent);font-weight:700;">' + AppStore.fmtYen(it.calc.annualTeiji) + '</td>' +
-        '<td class="col-shift-raw">' + AppStore.escHtml(it.shiftRaw || '—') + '</td><td class="num">' + AppStore.fmtYen(it.calc.avgHourly) + '</td>' +
-        '<td><button type="button" class="btn-ghost" data-bulk-pdf="' + idx + '" style="padding:4px 9px;font-size:11.5px;">🔍 PDF</button></td></tr>';
+        '<td><select data-bulk-eval="' + idx + '" style="padding:3px 6px;border-radius:4px;border:1px solid #94A3B8;font-weight:700;">' +
+          ['S', 'A', 'B', 'C', 'D'].map(function (rk) { return '<option value="' + rk + '" ' + (it.evalRank === rk ? 'selected' : '') + '>' + rk + '</option>'; }).join('') +
+        '</select></td>' +
+        '<td class="num">' + AppStore.fmtYen(it.baseWage) + '</td>' +
+        '<td class="num">' + it.calc.weekHours + 'h</td>' +
+        '<td class="num">' + AppStore.fmtYen(it.calc.monthlyTotal) + '</td>' +
+        '<td class="num" style="color:var(--accent);font-weight:800;">' + AppStore.fmtYen(it.calc.annualTeiji) + '</td>' +
+        '<td class="col-shift-raw">' + AppStore.escHtml(it.shiftRaw || '—') + '</td>' +
+        '<td class="num">' + AppStore.fmtYen(it.calc.avgHourly) + '</td>' +
+        '<td>' + pdfCell + '</td>' +
+      '</tr>';
     }).join('');
-    tbody.querySelectorAll('[data-bulk-eval]').forEach(function (s) { s.addEventListener('change', function () { onEvalChange(Number(s.dataset.bulkEval), s.value); }); });
-    tbody.querySelectorAll('[data-bulk-pdf]').forEach(function (b) { b.addEventListener('click', function () { onRowPdfClick(Number(b.dataset.bulkPdf), b); }); });
-    tbody.querySelectorAll('[data-open-ind]').forEach(function (b) { b.addEventListener('click', function () { onSelectDoctor(Number(b.dataset.openInd)); }); });
+
+    tbody.querySelectorAll('[data-bulk-eval]').forEach(function (sel) { sel.addEventListener('change', function () { onEvalChange(Number(sel.dataset.bulkEval), sel.value); }); });
+    tbody.querySelectorAll('[data-bulk-pdf]').forEach(function (btn) { btn.addEventListener('click', function () { onRowPdfClick(Number(btn.dataset.bulkPdf), btn); }); });
+    tbody.querySelectorAll('[data-open-ind]').forEach(function (btn) { btn.addEventListener('click', function () { onSelectDoctor(Number(btn.dataset.openInd)); }); });
   }
 
   function renderIndividualView(items, activeIdx, onPickIdx, onEvalChange, onRowPdfClick) {
     var navEl = document.getElementById('bulkIndividualNavList'), detEl = document.getElementById('bulkIndividualDetail');
     if (!navEl || !detEl) return;
-    if (!items.length) { navEl.innerHTML = ''; detEl.innerHTML = '<div style="padding:24px;text-align:center;">該当データなし</div>'; return; }
+    if (!items.length) { navEl.innerHTML = ''; detEl.innerHTML = '<div style="padding:24px;color:#94A3B8;text-align:center;">該当なし</div>'; return; }
+
     var safeIdx = (activeIdx >= 0 && activeIdx < items.length) ? activeIdx : 0;
     navEl.innerHTML = items.map(function (it, idx) {
       var deptShort = formatShortDept_((it.rawRow && it.rawRow['専門']) || '');
+      var stIcon = it.isPdfSaved ? '✅ ' : (it.isLedgerSaved ? '🔵 ' : '⚪ ');
       return '<button type="button" class="bulk-doc-nav-item ' + (idx === safeIdx ? 'is-active' : '') + '" data-ind-pick="' + idx + '">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><b style="font-size:13px;">' + AppStore.escHtml(it.name) + '（' + AppStore.escHtml(deptShort) + '）</b><span style="font-size:10.5px;font-weight:700;color:#475569;">' + AppStore.escHtml((it.isManager ? '【管理】' : '【常勤】') + ' ' + (it.mainClinic || '—')) + '</span></div>' +
-        '<div style="font-size:11px;color:#475569;margin-top:3px;">' + AppStore.fmtYen(it.calc.annualTeiji) + ' ／ ' + it.calc.weekHours + 'h' + (it.hasSavedPdf ? ' 📁' : (it.alreadyInTarget ? ' ✅' : '')) + '</div></button>';
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
+          '<b style="font-size:13px;color:#0F172A;">' + stIcon + AppStore.escHtml(it.name) + '（' + AppStore.escHtml(deptShort) + '）</b>' +
+          '<span style="font-size:10.5px;font-weight:700;color:#475569;">' + AppStore.escHtml((it.isManager ? '【管理】' : '【常勤】') + ' ' + (it.mainClinic || '—')) + '</span>' +
+        '</div>' +
+        '<div style="font-size:11px;color:#475569;margin-top:3px;">' + AppStore.fmtYen(it.calc.annualTeiji) + ' ／ ' + it.calc.weekHours + 'h/週</div>' +
+      '</button>';
     }).join('');
-    navEl.querySelectorAll('[data-ind-pick]').forEach(function (b) { b.addEventListener('click', function () { onPickIdx(Number(b.dataset.indPick)); }); });
+    navEl.querySelectorAll('[data-ind-pick]').forEach(function (btn) { btn.addEventListener('click', function () { onPickIdx(Number(btn.dataset.indPick)); }); });
 
-    var cur = items[safeIdx], deptCur = formatShortDept_((cur.rawRow && cur.rawRow['専門']) || '');
+    var cur = items[safeIdx], deptShortCur = formatShortDept_((cur.rawRow && cur.rawRow['専門']) || '');
     detEl.innerHTML =
-      '<div class="bulk-detail-hero"><div><div style="font-size:11px;color:#CBD5E1;">主務：' + AppStore.escHtml(cur.mainClinic || '—') + ' ｜ ' + (cur.isManager ? '管理医師' : '一般常勤') + ' ｜ 医籍：' + AppStore.escHtml(cur.medNo || '—') + '</div><div style="font-size:20px;font-weight:800;margin-top:2px;">' + AppStore.escHtml(cur.name) + '（' + AppStore.escHtml(deptCur) + '） 先生 ' + buildStatusBadgesHtml_(cur) + '</div></div>' +
-      '<div style="text-align:right;"><div style="font-size:11px;color:#CBD5E1;">確定提示年収</div><div style="font-size:22px;font-weight:800;color:#FBBF24;">' + AppStore.fmtYen(cur.calc.annualTeiji) + '</div><div style="font-size:11.5px;color:#E2E8F0;">月給 ' + AppStore.fmtYen(cur.calc.monthlyTotal) + ' ／ ' + cur.calc.weekHours + 'h/週</div></div></div>' +
-      '<div class="bulk-detail-grid"><div class="bulk-sec-box"><div class="bulk-sec-title">契約内容（シフト）</div><div class="bulk-shift-box">' + AppStore.escHtml(cur.shiftRaw || '—') + '</div></div>' +
-      '<div class="bulk-sec-box"><div class="bulk-sec-title">給与・評価内訳</div><table class="kv-table" style="margin-bottom:12px;">' +
-        '<tr><th>評価</th><td><select id="indEvalSel" style="padding:3px 8px;border-radius:5px;border:1px solid #94A3B8;font-weight:700;">' + ['S', 'A', 'B', 'C', 'D'].map(function (rk) { return '<option value="' + rk + '" ' + (cur.evalRank === rk ? 'selected' : '') + '>' + rk + '</option>'; }).join('') + '</select></td></tr>' +
-        '<tr><th>基本時給</th><td class="num">' + AppStore.fmtYen(cur.baseWage) + '</td></tr><tr><th>基本給（月額）</th><td class="num">' + AppStore.fmtYen(cur.calc.monthlyKihon) + '</td></tr>' +
-        '<tr><th>役職手当</th><td class="num">' + AppStore.fmtYen(cur.calc.monthlyYaku) + '</td></tr><tr><th>診療報酬改定手当</th><td class="num">' + AppStore.fmtYen(cur.calc.monthlyKasan) + '</td></tr>' +
-        '<tr><th>平均時給</th><td class="num">' + AppStore.fmtYen(cur.calc.avgHourly) + '</td></tr></table>' +
-      '<button type="button" class="btn-primary" id="btnIndPdf" style="width:100%;">🔍 この医師の台帳保存＆年収計算PDFを作成</button></div></div>';
+      '<div class="bulk-detail-hero">' +
+        '<div><div style="font-size:11px;color:#CBD5E1;">主務：' + AppStore.escHtml(cur.mainClinic || '—') + ' ｜ ' + (cur.isManager ? '管理医師' : '一般常勤') + ' ｜ 医籍：' + AppStore.escHtml(cur.medNo || '—') + '</div>' +
+        '<div style="font-size:20px;font-weight:800;margin-top:2px;">' + AppStore.escHtml(cur.name) + '（' + AppStore.escHtml(deptShortCur) + '） 先生</div><div style="margin-top:5px;">' + buildWorkStatusBadge_(cur) + '</div></div>' +
+        '<div style="text-align:right;"><div style="font-size:11px;color:#CBD5E1;">確定提示年収</div><div style="font-size:22px;font-weight:800;color:#FBBF24;">' + AppStore.fmtYen(cur.calc.annualTeiji) + '</div><div style="font-size:11.5px;color:#E2E8F0;">月給 ' + AppStore.fmtYen(cur.calc.monthlyTotal) + ' ／ ' + cur.calc.weekHours + 'h/週</div></div>' +
+      '</div>' +
+      '<div class="bulk-detail-grid">' +
+        '<div class="bulk-sec-box"><div class="bulk-sec-title">契約内容（シフト）</div><div class="bulk-shift-box">' + AppStore.escHtml(cur.shiftRaw || '—') + '</div></div>' +
+        '<div class="bulk-sec-box"><div class="bulk-sec-title">給与・評価内訳</div>' +
+          '<table class="kv-table" style="margin-bottom:12px;">' +
+            '<tr><th>評価</th><td><select id="indEvalSel" style="padding:3px 8px;border-radius:5px;border:1px solid #94A3B8;font-weight:700;">' + ['S', 'A', 'B', 'C', 'D'].map(function (rk) { return '<option value="' + rk + '" ' + (cur.evalRank === rk ? 'selected' : '') + '>' + rk + '</option>'; }).join('') + '</select></td></tr>' +
+            '<tr><th>基本時給</th><td class="num">' + AppStore.fmtYen(cur.baseWage) + '</td></tr>' +
+            '<tr><th>基本給（月額）</th><td class="num">' + AppStore.fmtYen(cur.calc.monthlyKihon) + '</td></tr>' +
+            '<tr><th>役職手当</th><td class="num">' + AppStore.fmtYen(cur.calc.monthlyYaku) + '</td></tr>' +
+            '<tr><th>診療報酬改定手当</th><td class="num">' + AppStore.fmtYen(cur.calc.monthlyKasan) + '</td></tr>' +
+            '<tr><th>平均時給</th><td class="num">' + AppStore.fmtYen(cur.calc.avgHourly) + '</td></tr>' +
+          '</table>' +
+          (cur.isPdfSaved ? '<a href="' + AppStore.escHtml(cur.savedPdfUrl) + '" target="_blank" rel="noopener" class="btn-secondary" style="display:block;text-align:center;margin-bottom:8px;color:#047857;border-color:#6EE7B7;">📁 ドライブ保存済のPDFを開く</a>' : '') +
+          '<button type="button" class="btn-primary" id="btnIndPdf" style="width:100%;">📄 台帳保存 ＆ PDFドライブ出力</button>' +
+        '</div>' +
+      '</div>';
+
     document.getElementById('indEvalSel').addEventListener('change', function (e) { onEvalChange(safeIdx, e.target.value); });
-    document.getElementById('btnIndPdf').addEventListener('click', function (e) { onRowPdfClick(safeIdx, e.currentTarget); });
+    document.getElementById('btnIndPdf').addEventListener('click', function (e) { onRowPdfClick(safeIdx, e.target); });
   }
 
   return {
-    getDefaultPurpose: getDefaultPurpose, renderLayout: renderLayout, renderNextStepBanner: renderNextStepBanner,
-    renderAreaButtons: renderAreaButtons, refreshClinicFilter: refreshClinicFilter,
-    renderSummary: renderSummary, renderRows: renderRows, renderIndividualView: renderIndividualView
+    getDefaultPurpose: getDefaultPurpose, renderLayout: renderLayout,
+    renderNextStepBanner: renderNextStepBanner, renderAreaButtons: renderAreaButtons,
+    refreshClinicFilter: refreshClinicFilter, renderSummary: renderSummary,
+    renderRows: renderRows, renderIndividualView: renderIndividualView
   };
 })();
 </script>
